@@ -300,11 +300,18 @@ original publication instant; do not turn a fresh import into fresh coverage.
 
 ## Private edition navigation and preparation
 
-Follow ADR 0030. Bound edition cards and current-publication choices; retain selected
-private/withdrawn identities with explicit unknown fields. Current choice metadata
+Follow ADR 0030 and ADR 0031. Bound edition cards and current-publication choices; retain
+selected private/withdrawn identities with explicit unknown fields. Current choice metadata
 never overwrites prepared revision/version fences or invents a public candidate.
 Nonpersistent preview validates revision ownership and keeps duplicate/stale own
 input visible without business-data writes. Final save rechecks live session and
 all publication/version constraints. Use actual taxonomy/format/nature and exclude
-import clocks from original publication age. Native UI and #31 publication remain
-separate gates; no read observation confers permission.
+import clocks from original publication age. `/admin/editions` and `/admin/editions/{id}`
+provide protected native composition with explicit per-row refresh and live
+`AuthService::reauthorise` conflict recovery; `POST /admin/editions/{id}/publish` requires
+live `Permission::Publish`, rejects empty/duplicate/missing-lead/stale/withdrawn entries,
+requires explicit `confirm_warnings=yes` for composition warnings, and freezes immutable
+snapshots. Public `/` and `/edition/{date}` use repeatable-read restricted views showing
+explicit order, lead marker, reading estimate, correction overlays, and withdrawal notices
+without exposing prose. Schema 20 hardens triggers, `SECURITY DEFINER` search paths,
+delete guards, and indexes and requires a matching binary; no live release occurred.

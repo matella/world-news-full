@@ -12,7 +12,7 @@ export default async function EditionPage({
   searchParams,
 }: {
   params: Promise<{ date: string }>;
-  searchParams?: Promise<Record<string, string | undefined>>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { date } = await params;
   if (!validEditionDate(date)) notFound();

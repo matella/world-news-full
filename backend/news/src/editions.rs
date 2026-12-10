@@ -28,6 +28,7 @@ pub enum WarningKind {
     DuplicateStory,
     DuplicateRevision,
     MissingSection,
+    UnknownSection,
     Classification,
     SectionConcentration,
     StalePublication,
@@ -71,8 +72,47 @@ impl Preview {
         taxonomy: &Taxonomy,
         at: DateTime<Utc>,
     ) -> Result<Self, AppError> {
+        Self::build(
+            selected,
+            lead_story,
+            policy,
+            taxonomy,
+            at,
+            true,
+            MAX_STORIES,
+        )
+    }
+    /// Read-only observation for stored/legacy editions: preserves retired/legacy
+    /// section identifiers as explicit warnings rather than failing the read.
+    pub fn observe(
+        selected: &[Selection<'_>],
+        lead_story: Option<&str>,
+        policy: &EditorialPolicy,
+        taxonomy: &Taxonomy,
+        at: DateTime<Utc>,
+        max_entries: usize,
+    ) -> Result<Self, AppError> {
+        Self::build(
+            selected,
+            lead_story,
+            policy,
+            taxonomy,
+            at,
+            false,
+            max_entries,
+        )
+    }
+    fn build(
+        selected: &[Selection<'_>],
+        lead_story: Option<&str>,
+        policy: &EditorialPolicy,
+        taxonomy: &Taxonomy,
+        at: DateTime<Utc>,
+        strict_sections: bool,
+        max_entries: usize,
+    ) -> Result<Self, AppError> {
         policy.validate().map_err(|_| AppError::InvalidData)?;
-        if selected.len() > MAX_STORIES || lead_story.is_some_and(|id| !valid_id(id)) {
+        if selected.len() > max_entries || lead_story.is_some_and(|id| !valid_id(id)) {
             return Err(AppError::Validation("Invalid edition selection or lead."));
         }
         let section_exists =
@@ -100,13 +140,24 @@ impl Preview {
         let mut sections = BTreeMap::<String, usize>::new();
         for selection in selected {
             let revision = selection.revision;
-            if !valid_id(&revision.id)
-                || !valid_id(&revision.story_id)
-                || !section_exists(selection.section)
-            {
+            if !valid_id(&revision.id) || !valid_id(&revision.story_id) {
                 return Err(AppError::Validation(
                     "Invalid edition article identity or section.",
                 ));
+            }
+            if !section_exists(selection.section) {
+                if strict_sections {
+                    return Err(AppError::Validation(
+                        "Invalid edition article identity or section.",
+                    ));
+                }
+                preview.warn(
+                    WarningKind::UnknownSection,
+                    format!(
+                        "Rubrique archivée ou retirée de la taxonomie actuelle : {} ({}).",
+                        selection.section, revision.story_id
+                    ),
+                );
             }
             if !stories.insert(&revision.story_id) {
                 preview.warn(
@@ -468,6 +519,25 @@ mod tests {
             json["edition"][key] = value.into();
             assert!(EditorialPolicy::parse(&json.to_string()).is_err());
         }
+    }
+    #[test]
+    fn observe_mode_preserves_legacy_or_retired_sections_as_warnings() {
+        let a = revision("a", 80, "be");
+        let observed = Preview::observe(
+            &[Selection {
+                revision: &a,
+                section: "Non classé",
+                published_at: None,
+            }],
+            Some("a"),
+            &EditorialPolicy::repository(),
+            &Taxonomy::repository(),
+            at(),
+            200,
+        )
+        .unwrap();
+        assert!(has(&observed, WarningKind::UnknownSection));
+        assert_eq!(observed.items[0].section, "Non classé");
     }
 }
 

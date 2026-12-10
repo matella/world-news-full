@@ -257,35 +257,279 @@ impl Repository {
         before: Option<i64>,
         size: PageSize,
     ) -> Result<NoticePage, AppError> {
-        check_id(id)?;
-        if before.is_some_and(|v| v <= 0) {
-            return Err(AppError::Validation("Invalid notice cursor."));
-        }
-        let mut items:Vec<PublicationNotice>=sqlx::query_as("SELECT id,revision_id,action,public_reason,created_at FROM news.public_notices WHERE story_id=$1 AND ($2::bigint IS NULL OR id<$2) ORDER BY id DESC LIMIT $3")
-            .bind(id).bind(before).bind(i64::from(size.get())+1).fetch_all(&self.pool).await.map_err(|e|AppError::database("public_notices",e))?;
-        if items.iter().any(|r| {
-            r.id <= 0
-                || !valid_id(&r.revision_id)
-                || !matches!(r.action.as_str(), "published" | "corrected" | "withdrawn")
-                || r.public_reason.trim().is_empty()
-                || r.public_reason.chars().count() > 10000
-        }) {
-            return Err(AppError::InvalidData);
-        }
-        let more = items.len() > size.get() as usize;
-        items.truncate(size.get() as usize);
-        let next = if more {
-            items.last().map(|r| r.id)
-        } else {
-            None
-        };
-        Ok(NoticePage { items, next })
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| AppError::database("public_notices_begin", e))?;
+        let page = notices_in_tx(&mut tx, id, before, size).await?;
+        tx.commit()
+            .await
+            .map_err(|e| AppError::database("public_notices_commit", e))?;
+        Ok(page)
     }
     pub async fn is_withdrawn(&self, id: &str) -> Result<bool, AppError> {
-        check_id(id)?;
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM news.public_notices n WHERE n.story_id=$1 AND n.action='withdrawn') AND NOT EXISTS(SELECT 1 FROM news.public_stories s WHERE s.id=$1)")
-            .bind(id).fetch_one(&self.pool).await.map_err(|e|AppError::database("public_withdrawal",e))
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| AppError::database("public_withdrawal_begin", e))?;
+        let withdrawn = is_withdrawn_in_tx(&mut tx, id).await?;
+        tx.commit()
+            .await
+            .map_err(|e| AppError::database("public_withdrawal_commit", e))?;
+        Ok(withdrawn)
     }
+    /// Consistent repeatable-read snapshot of a published edition, including whether
+    /// any member story has since been corrected or withdrawn (with public withdrawal reason).
+    pub(crate) async fn edition_snapshot(
+        &self,
+        date: NaiveDate,
+        timezone: &str,
+    ) -> Result<PublicEditionSnapshot, AppError> {
+        check_timezone(timezone)?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| AppError::database("edition_snapshot_begin", e))?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| AppError::database("edition_snapshot_iso", e))?;
+        let edition = sqlx::query_as::<_, EditionSummary>(
+            "SELECT * FROM news.public_editions WHERE edition_date=$1 AND publication_timezone=$2",
+        )
+        .bind(date)
+        .bind(timezone)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| AppError::database("edition", e))?
+        .ok_or(AppError::NotFound)?;
+        validate_edition(&edition)?;
+        #[derive(sqlx::FromRow)]
+        struct RawSnapshotEntry {
+            story_id: String,
+            revision_id: String,
+            section: String,
+            position: i32,
+            is_lead: bool,
+            withdrawn: bool,
+            revision: Option<Json<RawRevision>>,
+            current_revision_id: Option<String>,
+        }
+        let rows = sqlx::query_as::<_, RawSnapshotEntry>(
+            "SELECT e.story_id,e.revision_id,e.section,e.position,e.is_lead,e.withdrawn,\
+             to_jsonb(r) AS revision,ps.revision_id AS current_revision_id \
+             FROM news.public_edition_entries e \
+             LEFT JOIN news.public_revisions r ON r.id=e.revision_id \
+             LEFT JOIN news.public_stories ps ON ps.id=e.story_id \
+             WHERE e.edition_id=$1 ORDER BY e.position,e.story_id LIMIT 201",
+        )
+        .bind(&edition.id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| AppError::database("edition_snapshot_entries", e))?;
+        if rows.len() > 200 {
+            return Err(AppError::InvalidData);
+        }
+        let withdrawn_ids: Vec<String> = rows
+            .iter()
+            .filter(|r| r.withdrawn)
+            .map(|r| r.story_id.clone())
+            .collect();
+        let withdrawal_reasons: std::collections::BTreeMap<String, String> =
+            if withdrawn_ids.is_empty() {
+                std::collections::BTreeMap::new()
+            } else {
+                let notice_rows: Vec<(String, String)> = sqlx::query_as(
+                    "SELECT DISTINCT ON (story_id) story_id,public_reason \
+                     FROM news.public_notices \
+                     WHERE story_id=ANY($1) AND action='withdrawn' \
+                     ORDER BY story_id,id DESC",
+                )
+                .bind(&withdrawn_ids)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(|e| AppError::database("edition_withdrawal_notices", e))?;
+                notice_rows.into_iter().collect()
+            };
+        let entries = rows
+            .into_iter()
+            .map(|row| {
+                let revision = row
+                    .revision
+                    .map(|raw| Revision::try_from(raw.0))
+                    .transpose()?;
+                if !valid_id(&row.story_id)
+                    || !valid_id(&row.revision_id)
+                    || row.position < 0
+                    || row.section.trim().is_empty()
+                    || (row.withdrawn && revision.is_some())
+                    || (!row.withdrawn && revision.is_none())
+                    || revision
+                        .as_ref()
+                        .is_some_and(|r| r.id != row.revision_id || r.story_id != row.story_id)
+                {
+                    return Err(AppError::InvalidData);
+                }
+                let corrected = !row.withdrawn
+                    && row
+                        .current_revision_id
+                        .as_deref()
+                        .is_some_and(|cur| cur != row.revision_id);
+                let withdrawal_reason = if row.withdrawn {
+                    withdrawal_reasons.get(&row.story_id).cloned()
+                } else {
+                    None
+                };
+                Ok(PublicEditionEntry {
+                    story_id: row.story_id,
+                    revision_id: row.revision_id,
+                    section: row.section,
+                    is_lead: row.is_lead,
+                    corrected,
+                    withdrawal_reason,
+                    revision,
+                })
+            })
+            .collect::<Result<Vec<_>, AppError>>()?;
+        tx.commit()
+            .await
+            .map_err(|e| AppError::database("edition_snapshot_commit", e))?;
+        Ok(PublicEditionSnapshot { edition, entries })
+    }
+    /// Consistent repeatable-read snapshot for a public story page (withdrawn status,
+    /// notices, current/requested revision, public citations, and length report).
+    pub(crate) async fn story_snapshot(
+        &self,
+        id: &str,
+        revision_id: Option<&str>,
+        notices_before: Option<i64>,
+        policy: &crate::domain::EditorialPolicy,
+    ) -> Result<PublicStorySnapshot, AppError> {
+        check_id(id)?;
+        if let Some(rev) = revision_id {
+            check_id(rev)?;
+        }
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| AppError::database("story_snapshot_begin", e))?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| AppError::database("story_snapshot_iso", e))?;
+        let notices = notices_in_tx(&mut tx, id, notices_before, PageSize::new(20)?).await?;
+        if is_withdrawn_in_tx(&mut tx, id).await? {
+            tx.commit()
+                .await
+                .map_err(|e| AppError::database("story_snapshot_commit", e))?;
+            return Ok(PublicStorySnapshot::Withdrawn { notices });
+        }
+        let current_revision_id: Option<String> =
+            sqlx::query_scalar("SELECT revision_id FROM news.public_stories WHERE id=$1")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| AppError::database("story_current_rev", e))?;
+        let raw = match revision_id {
+            Some(rev) => {
+                sqlx::query_as::<_, RawRevision>("SELECT * FROM news.public_revisions WHERE id=$1")
+                    .bind(rev)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|e| AppError::database("revision", e))?
+            }
+            None => sqlx::query_as::<_, RawRevision>(
+                "SELECT r.* FROM news.public_revisions r JOIN news.public_stories s ON s.revision_id=r.id WHERE s.id=$1",
+            )
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| AppError::database("story", e))?,
+        };
+        let revision: Revision = raw.ok_or(AppError::NotFound)?.try_into()?;
+        if revision.story_id != id {
+            return Err(AppError::NotFound);
+        }
+        let evidence = crate::citations::public_in_tx(&mut tx, &revision).await?;
+        let length = crate::length::public_report_in_tx(&mut tx, &revision, policy).await?;
+        tx.commit()
+            .await
+            .map_err(|e| AppError::database("story_snapshot_commit", e))?;
+        Ok(PublicStorySnapshot::Published {
+            revision: Box::new(revision),
+            current_revision_id,
+            notices,
+            evidence: Box::new(evidence),
+            length: Box::new(length),
+        })
+    }
+}
+pub(crate) struct PublicEditionEntry {
+    pub story_id: String,
+    pub revision_id: String,
+    pub section: String,
+    pub is_lead: bool,
+    pub corrected: bool,
+    pub withdrawal_reason: Option<String>,
+    pub revision: Option<Revision>,
+}
+pub(crate) struct PublicEditionSnapshot {
+    pub edition: EditionSummary,
+    pub entries: Vec<PublicEditionEntry>,
+}
+pub(crate) enum PublicStorySnapshot {
+    Withdrawn {
+        notices: NoticePage,
+    },
+    Published {
+        revision: Box<Revision>,
+        current_revision_id: Option<String>,
+        notices: NoticePage,
+        evidence: Box<crate::citations::Report>,
+        length: Box<crate::length::Report>,
+    },
+}
+async fn notices_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: &str,
+    before: Option<i64>,
+    size: PageSize,
+) -> Result<NoticePage, AppError> {
+    check_id(id)?;
+    if before.is_some_and(|v| v <= 0) {
+        return Err(AppError::Validation("Invalid notice cursor."));
+    }
+    let mut items:Vec<PublicationNotice>=sqlx::query_as("SELECT id,revision_id,action,public_reason,created_at FROM news.public_notices WHERE story_id=$1 AND ($2::bigint IS NULL OR id<$2) ORDER BY id DESC LIMIT $3")
+        .bind(id).bind(before).bind(i64::from(size.get())+1).fetch_all(&mut **tx).await.map_err(|e|AppError::database("public_notices",e))?;
+    if items.iter().any(|r| {
+        r.id <= 0
+            || !valid_id(&r.revision_id)
+            || !matches!(r.action.as_str(), "published" | "corrected" | "withdrawn")
+            || r.public_reason.trim().is_empty()
+            || r.public_reason.chars().count() > 10000
+    }) {
+        return Err(AppError::InvalidData);
+    }
+    let more = items.len() > size.get() as usize;
+    items.truncate(size.get() as usize);
+    let next = if more {
+        items.last().map(|r| r.id)
+    } else {
+        None
+    };
+    Ok(NoticePage { items, next })
+}
+async fn is_withdrawn_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: &str,
+) -> Result<bool, AppError> {
+    check_id(id)?;
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM news.public_notices n WHERE n.story_id=$1 AND n.action='withdrawn') AND NOT EXISTS(SELECT 1 FROM news.public_stories s WHERE s.id=$1)")
+        .bind(id).fetch_one(&mut **tx).await.map_err(|e|AppError::database("public_withdrawal",e))
 }
 
 #[cfg(test)]

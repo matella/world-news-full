@@ -292,15 +292,16 @@ impl EditorialService {
         }
         let old = load_revision(&mut tx, &head.current_revision_id).await?;
         package.validate(&old.body, old.kind)?;
-        let length = crate::length::private_assessment(&mut tx, &old.id)
-            .await?
-            .unwrap_or(crate::length::Assessment::new(
+        let length = match crate::length::private_assessment(&mut tx, &old.id).await? {
+            Some(length) => length,
+            None => crate::length::Assessment::new(
                 &old.body,
                 &old.language,
                 old.format,
                 &self.policy,
                 None,
-            )?);
+            )?,
+        };
         let sourcing = serde_json::json!({"schema":1,"package":package});
         let revision:String=sqlx::query_scalar("INSERT INTO news.story_revisions(story_id,number,title,standfirst,summary,body,language,format,kind,topics,geography,actor_id,change_reason,provenance) SELECT story_id,number+1,title,standfirst,summary,body,language,format,kind,topics,geography,$3,$4,provenance || jsonb_build_object('sourcing',$5::jsonb,'sourcing_previous_revision',id,'length',$6::jsonb) FROM news.story_revisions WHERE story_id=$1 AND id=$2 RETURNING id")
             .bind(id).bind(&old.id).bind(actor.id()).bind(reason).bind(Json(sourcing)).bind(Json(length)).fetch_one(&mut *tx).await.map_err(|e|AppError::database("sourcing_revision",e))?;
@@ -529,7 +530,7 @@ impl EditorialService {
     pub async fn head(&self, session: &Session, id: &str) -> Result<Head, AppError> {
         check_id(id)?;
         let (mut tx, _) = self.begin(session, Permission::Edit).await?;
-        let head = load_head(&mut tx, id, None).await?;
+        let head = load_head_readonly(&mut tx, id).await?;
         tx.commit()
             .await
             .map_err(|e| AppError::database("editorial_read", e))?;
@@ -556,7 +557,7 @@ impl EditorialService {
             return Err(AppError::Validation("Invalid history cursor."));
         }
         let (mut tx, _) = self.begin(session, Permission::Edit).await?;
-        let _ = load_head(&mut tx, id, None).await?;
+        let _ = load_head_readonly(&mut tx, id).await?;
         let rows=sqlx::query_as::<_,RevisionRecord>("SELECT id,number,actor_id,title,change_reason,created_at FROM news.story_revisions WHERE story_id=$1 AND ($2::int IS NULL OR number<$2) ORDER BY number DESC LIMIT 20")
             .bind(id).bind(before_number).fetch_all(&mut *tx).await.map_err(|e|AppError::database("editorial_history",e))?;
         if rows.iter().any(|r| {
@@ -619,6 +620,18 @@ pub(crate) async fn create_in_transaction(
     .await?;
     let head = load_head(tx, id, None).await?;
     Ok(head)
+}
+async fn load_head_readonly(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &str,
+) -> Result<Head, AppError> {
+    sqlx::query_as::<_, RawHead>("SELECT id,state,review_state,current_revision_id,published_revision_id,lock_version FROM news.stories WHERE id=$1")
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| AppError::database("editorial_head", e))?
+        .ok_or(AppError::NotFound)?
+        .try_into()
 }
 async fn load_head(
     tx: &mut Transaction<'_, Postgres>,

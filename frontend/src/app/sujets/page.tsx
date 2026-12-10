@@ -28,7 +28,7 @@ a{color:inherit;text-decoration:none;}
 export default async function Sujets({
   searchParams,
 }: {
-  searchParams?: Promise<Record<string, string | undefined>>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const t = resolveTheme((searchParams ? await searchParams : {}) || {});
   const threads = await activeThreads();
@@ -51,7 +51,7 @@ export default async function Sujets({
         )}
         {threads.map((th) => (
           <div className="fil" key={th.id}>
-            <h2><a href={`/story/${th.id}`}>{th.title}</a></h2>
+            <h2><a href={`/story/${encodeURIComponent(th.id)}`}>{th.title}</a></h2>
             <span className="meta">
               <span className="days">{th.days} jours</span> · {frDate(th.edition_date).replace(/\s\d{4}$/, "")}
             </span>

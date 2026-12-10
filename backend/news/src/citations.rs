@@ -202,23 +202,7 @@ impl Citations {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        let value: Option<serde_json::Value> =
-            sqlx::query_scalar("SELECT sourcing FROM news.public_revisions WHERE id=$1")
-                .bind(&revision.id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(db)?
-                .ok_or(AppError::NotFound)?;
-        let metadata = value
-            .map(|v| serde_json::from_value(v).map_err(|_| AppError::InvalidData))
-            .transpose()?
-            .unwrap_or_default();
-        let rows=sqlx::query_as::<_,Citation>("SELECT claim_id,anchor_id,source_article_id,source_id,source_name,original_url,location,origin_state,origin_snapshot,origin_basis,origins_current FROM news.public_citations WHERE revision_id=$1 ORDER BY anchor_id NULLS FIRST,source_article_id,claim_id LIMIT 201")
-            .bind(&revision.id).fetch_all(&mut *tx).await.map_err(db)?;
-        if rows.len() > 200 {
-            return Err(AppError::InvalidData);
-        }
-        let report = Report::build(revision, rows, metadata)?;
+        let report = public_in_tx(&mut tx, revision).await?;
         tx.commit().await.map_err(db)?;
         Ok(report)
     }
@@ -232,6 +216,28 @@ impl Citations {
         tx.commit().await.map_err(db)?;
         Ok(report)
     }
+}
+pub(crate) async fn public_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    revision: &Revision,
+) -> Result<Report, AppError> {
+    let value: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT sourcing FROM news.public_revisions WHERE id=$1")
+            .bind(&revision.id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db)?
+            .ok_or(AppError::NotFound)?;
+    let metadata = value
+        .map(|v| serde_json::from_value(v).map_err(|_| AppError::InvalidData))
+        .transpose()?
+        .unwrap_or_default();
+    let rows=sqlx::query_as::<_,Citation>("SELECT claim_id,anchor_id,source_article_id,source_id,source_name,original_url,location,origin_state,origin_snapshot,origin_basis,origins_current FROM news.public_citations WHERE revision_id=$1 ORDER BY anchor_id NULLS FIRST,source_article_id,claim_id LIMIT 201")
+        .bind(&revision.id).fetch_all(&mut **tx).await.map_err(db)?;
+    if rows.len() > 200 {
+        return Err(AppError::InvalidData);
+    }
+    Report::build(revision, rows, metadata)
 }
 fn db(e: sqlx::Error) -> AppError {
     AppError::database("citation_report", e)

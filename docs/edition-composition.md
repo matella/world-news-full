@@ -1,8 +1,9 @@
 # Edition composition guidance
 
-Related: #30, #31, #24; ADR 0028. The Rust preparation model and private draft service are implemented; the
-protected selection interface and edition publication command remain pending.
-This page describes observations, not an available publication command.
+Related: #30, #31, #24; ADRs 0028–0031. The Rust preparation model, private draft service,
+protected native composition UI (`/admin/editions`), publisher-only transactional publication
+(`Drafts::publish` / `POST /admin/editions/{id}/publish`), and public edition snapshot
+correction/withdrawal overlays are implemented.
 
 An edition uses an explicit sequence of selected article revisions and one chosen
 lead story. The model retains that sequence; source/origin counts never choose a
@@ -100,5 +101,47 @@ byte bounds, without creating a draft, updating membership or writing edition
 audit. Final save always rechecks actual publication pointers and all fences.
 
 Every navigation/preparation call rechecks the live editorial identity/session.
-These read models add no public route or additional writer privilege. The native
-composition interface and its browser journey remain pending; see ADR 0030.
+These read models add no public route or additional writer privilege.
+
+## Native composition interface and transactional publication
+
+`/admin/editions` lists bounded 20-card pages (`drafts` or `all`) and creates private drafts
+for the configured `publication_timezone`. `/admin/editions/{id}` provides nonpersistent
+story picking (20 current publications per page while retaining up to 100 selected IDs),
+explicit reordering (`up`/`down`), removal, per-row explicit stale-fence refresh, section
+selection from configured taxonomy, single lead selection, nonpersistent preview (`prepare`),
+and fenced versioned draft saving (`save`) with live `reauthorise` conflict recovery.
+
+`POST /admin/editions/{id}/publish` (Publisher role only, live `Permission::Publish`, CSRF,
+Origin, edition + story locks) transitions a draft to an immutable published snapshot:
+- Rejects empty editions, duplicate selections, missing/ambiguous leads, timezone drift,
+  and stale/private/withdrawn stories.
+- Requires explicit `confirm_warnings=yes` when any composition warning is present
+  (for example, a partial edition missing a required section or over the reading target).
+- Prevents duplicate publication for the same `(edition_date, publication_timezone)` identity
+  and freezes membership, ordering, lead choice and exact story revisions immutably.
+
+Public `/` and `/edition/{date}` render repeatable-read snapshots using only restricted
+public views: explicit order, `À la une` lead marker, content-driven format/nature labels,
+whole-edition reading estimate (or approximate caveat), honest date notice when the latest
+edition is older than today, correction overlays linking to the current article (`/story/{id}`),
+and withdrawal slots (`Article retiré`) exposing the public withdrawal notice and link to
+`/story/{id}` (`410 Gone`, no prose).
+
+## Lawful removal requests and retention exceptions
+
+Standard editorial withdrawal hides prose immediately (`410 Gone`) while keeping the archive
+slot and public notice. Source storage revocation (`MetadataOnly`) purges stored `intake_text`
+and clears `source_articles.body` while preserving attribution and removal logs.
+
+World News does not claim that every record can be retained forever. When a binding legal
+order, right-of-erasure determination, or safety/defamation obligation requires removing
+content beyond public withdrawal (including private revision text, public notice wording,
+or stored metadata):
+1. Verify authority and scope outside the web UI under operator change control.
+2. Perform a documented, audited break-glass redaction in PostgreSQL (replacing only the
+   legally affected payload with an explicit lawful-removal placeholder rather than silently
+   rewriting unrelated history or inventing replacement prose).
+3. Record the backup retention horizon: immutable point-in-time backups cannot be mutated
+   in place and age out according to the operational retention schedule, which must be
+   disclosed honestly in any compliance response.

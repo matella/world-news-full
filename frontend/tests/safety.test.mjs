@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { adminAccess } from '../src/lib/access.ts';
 import { databaseConfig } from '../src/lib/database.ts';
-import { validEditionDate, validStoryId } from '../src/lib/validation.ts';
+import {
+  escapeLikePattern,
+  firstQueryValue,
+  safeExternalUrl,
+  validEditionDate,
+  validStoryId,
+} from '../src/lib/validation.ts';
+import { resolveTheme } from '../src/lib/theme.ts';
 
 const basic = (value) => `Basic ${Buffer.from(value).toString('base64')}`;
 
@@ -34,4 +41,41 @@ test('database config requires an explicit URL and never echoes bad input', () =
   assert.throws(() => databaseConfig({ DATABASE_URL: 'https://db.invalid/news' }), /Postgres URL/);
   assert.throws(() => databaseConfig({ DATABASE_URL: 'postgresql://db.invalid/' }), /database/);
   assert.equal(databaseConfig({ DATABASE_URL: 'postgresql://reader:fixture@db.invalid/news' }).max, 10);
+});
+
+test('external source URLs allow only http/https and reject dangerous or relative targets', () => {
+  assert.equal(safeExternalUrl('https://outlet.invalid/story?id=1'), true);
+  assert.equal(safeExternalUrl('http://outlet.invalid/story'), true);
+  for (const value of [
+    '',
+    'javascript:alert(1)',
+    'data:text/html,<h1>x</h1>',
+    'blob:https://outlet.invalid/1',
+    '//outlet.invalid/story',
+    '/admin',
+    ' https://outlet.invalid/story',
+    'https://outlet.invalid/' + 'a'.repeat(2100),
+    null,
+  ]) {
+    assert.equal(safeExternalUrl(value), false);
+  }
+});
+
+test('search helpers escape ILIKE wildcards and normalize repeated query params', () => {
+  assert.equal(escapeLikePattern('100%_test\\x'), '100\\%\\_test\\\\x');
+  assert.equal(firstQueryValue(['first', 'second']), 'first');
+  assert.equal(firstQueryValue('only'), 'only');
+  assert.equal(firstQueryValue(undefined), '');
+});
+
+test('resolveTheme ignores untrusted masthead query parameters and handles repeated params', () => {
+  const prev = process.env.NEWS_MASTHEAD;
+  delete process.env.NEWS_MASTHEAD;
+  try {
+    const theme = resolveTheme({ masthead: 'Spoofed Paper', paper: ['ink', 'cream'] });
+    assert.equal(theme.masthead, 'The World Brief');
+    assert.equal(theme.p.paper, '#15140f');
+  } finally {
+    if (prev !== undefined) process.env.NEWS_MASTHEAD = prev;
+  }
 });

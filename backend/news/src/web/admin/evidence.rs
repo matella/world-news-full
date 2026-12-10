@@ -626,7 +626,7 @@ async fn save(
     let Some(auth) = &state.auth else {
         return fail(&state, AppError::Unavailable);
     };
-    if let Err(e) = auth.authorise(&session, Permission::Edit).await {
+    if let Err(e) = auth.reauthorise(&session, Permission::Edit).await {
         return super::failure(&state, e);
     }
     match view(&state, &session, &id, &d, f, message).await {

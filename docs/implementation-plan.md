@@ -292,6 +292,44 @@ The next #30 slice adds bounded live-session edition cards, current-publication
 choices with retained selected identities, and nonpersistent own-input previews.
 It distinguishes private/withdrawn/stale selections and actual versus unknown
 publication metadata without refreshing captured fences or writing edition state.
-See ADR 0030 and docs/edition-composition.md. Native composition forms/browser
-acceptance and transactional snapshot publication remain #30/#31. No schema,
-HTTP endpoint, dependency or live operation is introduced.
+See ADR 0030 and docs/edition-composition.md.
+
+## Deep code review hardening, native edition UI (#30) and edition snapshots (#31)
+
+A deep code review across Rust services, web/admin handlers, SQL migrations, the
+transitional Next.js reader, and Docker/deploy scripts resolved:
+- Live DB reauthorisation (`AuthService::reauthorise`) on all conflict/validation
+  recovery paths; non-blocking Argon2id login without holding `FOR UPDATE` locks;
+  read-only story head locks in `EditorialService` read methods.
+- Accurate `X-Robots-Tag: noindex` and matched route logging on `/admin/*`, scoped
+  4 MiB editor body limits, accurate `Allow` headers on 405 responses, repeatable-read
+  public story snapshots, `IntakeService::with_policy`, origin/scheme/port checks in
+  `allowed_article_url`, lock-order alignment in `register_link`, `strict_encoding` in
+  `classify_draft`, `confirm_source` `origin_ids` preservation, `Config` `PgConnectOptions`
+  target validation, `legacy` URL normalization, `Threads::inverse_preview` reassignment
+  check, and `Preview::observe` so `Drafts::get` inspects legacy/retired-section editions.
+- Migration 20 (`20_schema_hardening_and_indexes.sql`): blocks silent unpublication/deletion
+  of published/withdrawn stories, sets `pg_temp` in `search_path` on `SECURITY DEFINER`
+  functions, blocks publishing editions containing withdrawn stories, enforces HTTP(S)
+  `terms_url` and clears `source_articles.body` on revocation, adds `BEFORE DELETE` guards
+  on identity/fetch-history tables, tightens `capture_citation_origin`, and adds missing
+  query/keyset indexes.
+- Transitional frontend safety fixes (`safeExternalUrl`, `ILIKE` escaping, repeated `?q=`
+  normalization, nullable `edition_date` handling, `activeThreads` dedup, encoded story
+  links, removal of `?masthead=` spoofing) and Docker/deploy script fixes.
+
+Completed #30 and #31 in the Rust application (see ADR 0031 and
+`docs/edition-composition.md`):
+- Protected `/admin/editions` board, draft creation, interactive nonpersistent composition
+  form (`add`, `up`, `down`, `remove`, explicit per-row `refresh`, bounded `story_choices`
+  paging, `preview`, fenced `save`) and private history.
+- Publisher-only `Drafts::publish` and `POST /admin/editions/{id}/publish` with live
+  locks, explicit confirmation for composition warnings, and immutable snapshot freezing.
+- Public `/` and `/edition/{date}` repeatable-read snapshots with lead indicator, reading
+  estimate, honest older-edition date label, correction overlays linking to current
+  articles, and withdrawal slots exposing public withdrawal notices and 410 links.
+- Documented lawful removal requests and retention exceptions.
+
+Next remaining roadmap items: optional AI adapter (#32, disabled by default), explicit
+translation workflow (#33), full Rust reader parity/templates/search/timelines (#34–#43),
+and release/operational evidence (#44–#49). No live migration or deployment occurred.

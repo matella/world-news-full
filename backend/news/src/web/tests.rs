@@ -273,3 +273,49 @@ fn identifiers_are_encoded_as_single_segments_and_queries() {
         format!("{path}?revision=a%26b")
     );
 }
+#[tokio::test]
+async fn admin_robots_body_limit_and_allow_headers_are_accurate() {
+    let app = app().await;
+    let publish_get = request(
+        app.clone(),
+        "GET",
+        "/admin/editor/story/x/publish",
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(publish_get.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(publish_get.headers()["allow"], "POST");
+    assert_eq!(publish_get.headers()["x-robots-tag"], "noindex");
+
+    let oversized_get = request(
+        app.clone(),
+        "GET",
+        "/admin/editor",
+        Body::from(vec![b'x'; MAX_BODY + 1]),
+    )
+    .await;
+    assert_eq!(oversized_get.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    assert_eq!(
+        body_limit(&Method::POST, "/admin/editor", true),
+        MAX_EDITOR_BODY
+    );
+    assert_eq!(
+        body_limit(&Method::POST, "/admin/editor/story/abc", true),
+        MAX_EDITOR_BODY
+    );
+    assert_eq!(
+        body_limit(&Method::POST, "/admin/editor/story/abc/sources", true),
+        MAX_EDITOR_BODY
+    );
+    assert_eq!(
+        body_limit(&Method::POST, "/admin/editor/story/abc/publish", true),
+        MAX_BODY
+    );
+    assert_eq!(
+        body_limit(&Method::POST, "/admin/editor/origins", true),
+        MAX_BODY
+    );
+    assert_eq!(body_limit(&Method::GET, "/admin/editor", true), MAX_BODY);
+    assert_eq!(body_limit(&Method::POST, "/admin/editor", false), MAX_BODY);
+}

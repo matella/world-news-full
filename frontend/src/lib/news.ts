@@ -1,5 +1,6 @@
 // Transitional archive reader: reads only the site-owned published-story database.
 import { query } from "./database";
+import { escapeLikePattern } from "./validation";
 
 export type Claim = { claim: string; sources: number[] };
 export type Disagreement = { point: string; positions: string[] };
@@ -19,7 +20,7 @@ export type Story = {
   disagreements_json: Disagreement[];     // original (source-language)
   disagreements_fr: Disagreement[];       // French translation
   sources: Source[];   // links to each outlet's original article
-  edition_date: string;                   // YYYY-MM-DD — the day's edition this story belongs to
+  edition_date: string | null;            // YYYY-MM-DD — the day's edition this story belongs to
   related_ids: string[];                  // similar stories across days — the "subject thread"
 };
 
@@ -86,7 +87,7 @@ export async function adjacentEditions(
 export type ThreadEntry = {
   id: string;
   title: string;
-  edition_date: string;
+  edition_date: string | null;
   origin_count: number;
   current: boolean;
 };
@@ -105,25 +106,27 @@ export async function getThread(story: Story): Promise<ThreadEntry[]> {
     id: story.id, title: dispTitle(story), edition_date: story.edition_date,
     origin_count: story.origin_count, current: true,
   });
-  entries.sort((a, b) => a.edition_date.localeCompare(b.edition_date));
+  entries.sort((a, b) => (a.edition_date ?? "").localeCompare(b.edition_date ?? ""));
   return entries;
 }
 
 // Full-text search over the archive (French config; falls back to plain ILIKE on no hits).
 export async function searchStories(q: string): Promise<Story[]> {
-  if (!q.trim()) return [];
+  const trimmed = q.trim().slice(0, 200);
+  if (!trimmed) return [];
   const { rows } = await query("searchStories",
     `SELECT ${COLS} FROM published_stories ` +
       "WHERE to_tsvector('french', coalesce(title_fr,'') || ' ' || coalesce(body_fr,'') || ' ' " +
       "|| title || ' ' || body) @@ plainto_tsquery('french', $1) " +
       "ORDER BY edition_date DESC NULLS LAST, origin_count DESC LIMIT 30",
-    [q.trim()]
+    [trimmed]
   );
   if (rows.length) return rows as Story[];
+  const pattern = "%" + escapeLikePattern(trimmed) + "%";
   const like = await query("searchStories",
-    `SELECT ${COLS} FROM published_stories WHERE title_fr ILIKE $1 OR title ILIKE $1 ` +
+    `SELECT ${COLS} FROM published_stories WHERE title_fr ILIKE $1 ESCAPE '\\' OR title ILIKE $1 ESCAPE '\\' ` +
       "ORDER BY edition_date DESC NULLS LAST LIMIT 30",
-    ["%" + q.trim() + "%"]
+    [pattern]
   );
   return like.rows as Story[];
 }
@@ -131,24 +134,28 @@ export async function searchStories(q: string): Promise<Story[]> {
 // Active multi-day threads ("sujets suivis"): recent stories whose related_ids span other days.
 export type ThreadHead = { id: string; title: string; edition_date: string; days: number };
 export async function activeThreads(limit = 12): Promise<ThreadHead[]> {
+  const bounded = Math.max(1, Math.min(limit, 50));
   const { rows } = await query("activeThreads",
     "SELECT p.id, COALESCE(NULLIF(p.title_fr,''), p.title) AS title, " +
       "to_char(p.edition_date,'YYYY-MM-DD') AS edition_date, " +
+      "COALESCE(p.related_ids,'{}') AS related_ids, " +
       "(SELECT count(DISTINCT r.edition_date) FROM published_stories r " +
       " WHERE r.id = ANY(p.related_ids) OR r.id = p.id)::int AS days " +
       "FROM published_stories p " +
-      "WHERE EXISTS (SELECT 1 FROM published_stories r WHERE r.id = ANY(p.related_ids) " +
+      "WHERE p.edition_date IS NOT NULL AND EXISTS (SELECT 1 FROM published_stories r WHERE r.id = ANY(p.related_ids) " +
       "              AND r.edition_date <> p.edition_date) " +
       "ORDER BY p.edition_date DESC, p.origin_count DESC LIMIT $1",
-    [limit]
+    [Math.max(bounded * 4, 48)]
   );
   // garde une tête par fil : si deux têtes partagent des related, la plus récente gagne
   const seen = new Set<string>();
   const heads: ThreadHead[] = [];
-  for (const r of rows as (ThreadHead & { id: string })[]) {
+  for (const r of rows as (ThreadHead & { related_ids?: string[] })[]) {
     if (seen.has(r.id)) continue;
     seen.add(r.id);
-    heads.push(r);
+    for (const rel of r.related_ids || []) seen.add(rel);
+    heads.push({ id: r.id, title: r.title, edition_date: r.edition_date, days: r.days });
+    if (heads.length >= bounded) break;
   }
   return heads;
 }
@@ -191,33 +198,4 @@ export function frDate(date: string) {
 }
 
 // ── Theme parameters ──
-export type Palette = { paper: string; ink: string; rule: string; hair: string; muted: string; accent: string };
-export const PAPERS: Record<string, Palette> = {
-  cream: { paper: "#f4f1e9", ink: "#1a1814", rule: "#cfc7b5", hair: "#e3dccb", muted: "#5c574c", accent: "#9a3b2e" },
-  crisp: { paper: "#fdfcf9", ink: "#14110d", rule: "#d8d2c4", hair: "#ece8df", muted: "#6a6458", accent: "#8a2f24" },
-  sepia: { paper: "#efe6d2", ink: "#2a2418", rule: "#cdbfa3", hair: "#e0d5bd", muted: "#6b5f47", accent: "#8a4a2e" },
-  ink: { paper: "#15140f", ink: "#ece8df", rule: "#3a362c", hair: "#2a271f", muted: "#9a9384", accent: "#d98a5b" },
-};
-export const DENSITY: Record<string, string> = { airy: "1.18", normal: "1", dense: "0.82" };
-export const FONTS: Record<string, string> = {
-  serif: "Georgia,'Times New Roman',serif",
-  blackletter: "'UnifrakturMaguntia',Georgia,serif",
-  slab: "'Rockwell','Roboto Slab',Georgia,serif",
-};
-
-export function resolveTheme(sp: Record<string, string | undefined>) {
-  const pick = (v: string | undefined, env: string | undefined, def: string, keys: string[]) =>
-    v && keys.includes(v) ? v : env && keys.includes(env) ? env : def;
-  const p = PAPERS[pick(sp.paper, process.env.NEWS_PAPER, "cream", Object.keys(PAPERS))];
-  const s = DENSITY[pick(sp.density, process.env.NEWS_DENSITY, "normal", Object.keys(DENSITY))];
-  const mastFont = FONTS[pick(sp.font, process.env.NEWS_FONT, "serif", Object.keys(FONTS))];
-  const masthead = sp.masthead || process.env.NEWS_MASTHEAD || "The World Brief";
-  return { p, s, mastFont, masthead };
-}
-
-export function rootVars(t: ReturnType<typeof resolveTheme>) {
-  return (
-    `:root{--paper:${t.p.paper};--ink:${t.p.ink};--rule:${t.p.rule};--hair:${t.p.hair};` +
-    `--muted:${t.p.muted};--accent:${t.p.accent};--s:${t.s};--mast:${t.mastFont};}`
-  );
-}
+export { PAPERS, DENSITY, FONTS, resolveTheme, rootVars, type Palette } from "./theme";

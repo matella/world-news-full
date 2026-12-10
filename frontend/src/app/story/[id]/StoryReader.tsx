@@ -4,6 +4,7 @@
 // text, the "where sources disagree" panel, and links out to each outlet's original article.
 import { useState } from "react";
 import type { Disagreement, Source } from "../../../lib/news";
+import { safeExternalUrl } from "../../../lib/validation";
 
 export default function StoryReader({
   titleFr, bodyFr, titleOrig, bodyOrig, lang, synthesized, sourceCount,
@@ -80,7 +81,11 @@ export default function StoryReader({
           <ul>
             {sources.map((s, i) => (
               <li key={i}>
-                <a href={s.url} target="_blank" rel="noreferrer">{s.name} ↗</a>
+                {safeExternalUrl(s.url) ? (
+                  <a href={s.url} target="_blank" rel="noopener noreferrer">{s.name} ↗</a>
+                ) : (
+                  <span>{s.name}</span>
+                )}
               </li>
             ))}
           </ul>

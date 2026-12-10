@@ -56,7 +56,7 @@ function Item({ s }: { s: Story }) {
   const body = dispBody(s);
   return (
     <article className="item">
-      <h2><a href={`/story/${s.id}`}>{dispTitle(s)}</a></h2>
+      <h2><a href={`/story/${encodeURIComponent(s.id)}`}>{dispTitle(s)}</a></h2>
       {body && <p className="snip">{snippet(body)}</p>}
       <div className="meta">
         <span>{byline(s)}</span>
@@ -106,7 +106,7 @@ export default function Edition({
         {lead && (
           <section className="lead">
             <div className="kicker">À la une</div>
-            <h1><a href={`/story/${lead.id}`}>{dispTitle(lead)}</a></h1>
+            <h1><a href={`/story/${encodeURIComponent(lead.id)}`}>{dispTitle(lead)}</a></h1>
             {dispBody(lead) && <div className="body">{snippet(dispBody(lead), 540)}</div>}
             <div className="byline">
               <span>{byline(lead)}</span>

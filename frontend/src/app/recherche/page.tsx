@@ -2,6 +2,7 @@ import Link from "next/link";
 // Recherche plein-texte dans toutes les éditions (français). Lecture locale : tsvector
 // sur la DB du site — pas d'embeddings nécessaires.
 import { searchStories, resolveTheme, rootVars, frDate, dispTitle, dispBody } from "../../lib/news";
+import { firstQueryValue } from "../../lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -34,11 +35,11 @@ function snippet(body: string, n = 160) {
 export default async function Recherche({
   searchParams,
 }: {
-  searchParams?: Promise<Record<string, string | undefined>>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const sp = (searchParams ? await searchParams : {}) || {};
   const t = resolveTheme(sp);
-  const q = (sp.q || "").trim();
+  const q = firstQueryValue(sp.q).trim().slice(0, 200);
   const hits = q ? await searchStories(q) : [];
 
   return (
@@ -60,7 +61,7 @@ export default async function Recherche({
         {hits.map((s) => (
           <article className="hit" key={s.id}>
             <div className="d">{s.edition_date ? frDate(s.edition_date) : ""} · ◆ {s.origin_count}</div>
-            <h2><a href={`/story/${s.id}`}>{dispTitle(s)}</a></h2>
+            <h2><a href={`/story/${encodeURIComponent(s.id)}`}>{dispTitle(s)}</a></h2>
             <p>{snippet(dispBody(s))}</p>
           </article>
         ))}

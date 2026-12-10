@@ -4,6 +4,7 @@ use axum::{
     http::{HeaderMap, Request, StatusCode, header},
 };
 use cookie::Cookie;
+use http_body_util::BodyExt;
 use sqlx::PgPool;
 use std::{borrow::Cow, sync::Arc};
 use tower::ServiceExt;
@@ -32,9 +33,9 @@ fn config(reader: &str, writer: Option<&str>) -> Config {
     })
     .unwrap()
 }
-async fn login(app: &Router, auth: &AuthService) -> Session {
+async fn login_as(app: &Router, auth: &AuthService, username: &str) -> (Session, String, String) {
     let body = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("username", "edition-editor")
+        .append_pair("username", username)
         .append_pair("password", PASSWORD)
         .finish();
     let response = app
@@ -51,19 +52,93 @@ async fn login(app: &Router, auth: &AuthService) -> Session {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()["x-robots-tag"], "noindex");
+    let mut csrf = String::new();
     let cookie = response
         .headers()
         .get_all(header::SET_COOKIE)
         .iter()
         .map(|h| {
             let c = Cookie::parse(h.to_str().unwrap()).unwrap();
+            if c.name().ends_with("csrf") {
+                csrf = c.value().to_owned();
+            }
             format!("{}={}", c.name(), c.value())
         })
         .collect::<Vec<_>>()
         .join("; ");
+    assert!(!csrf.is_empty());
     let mut headers = HeaderMap::new();
     headers.insert(header::COOKIE, cookie.parse().unwrap());
-    auth.authenticate(&headers).await.unwrap()
+    (auth.authenticate(&headers).await.unwrap(), cookie, csrf)
+}
+async fn login(app: &Router, auth: &AuthService) -> Session {
+    login_as(app, auth, "edition-editor").await.0
+}
+async fn http_get(
+    app: &Router,
+    uri: &str,
+    cookie: Option<&str>,
+) -> (StatusCode, HeaderMap, String) {
+    let mut builder = Request::builder().method("GET").uri(uri);
+    if let Some(c) = cookie {
+        builder = builder.header(header::COOKIE, c);
+    }
+    let response = app
+        .clone()
+        .oneshot(builder.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = String::from_utf8(
+        response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    (status, headers, body)
+}
+async fn http_post(
+    app: &Router,
+    uri: &str,
+    cookie: &str,
+    pairs: &[(&str, &str)],
+) -> (StatusCode, HeaderMap, String) {
+    let encoded = url::form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(pairs.iter().copied())
+        .finish();
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header(header::COOKIE, cookie)
+                .header(header::ORIGIN, "https://news.invalid")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(encoded))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = String::from_utf8(
+        response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    (status, headers, body)
 }
 async fn seed(pool: &PgPool, id: &str, published: bool) {
     // Owner-only synthetic publications isolate selection from the article workflow tests.
@@ -707,6 +782,292 @@ async fn edition_drafts_fence_selection_preserve_history_and_never_publish() {
             .entries
             .is_empty()
     );
+
+    // Review fix verification: legacy-imported editions with non-taxonomy sections remain inspectable.
+    let imported_edition_id: String = sqlx::query_scalar(
+        "SELECT id FROM news.editions WHERE edition_date='2026-01-10' AND state='published' LIMIT 1",
+    )
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    let imported_draft = drafts.get(&session, &imported_edition_id).await.unwrap();
+    assert!(
+        imported_draft
+            .preview
+            .warnings
+            .iter()
+            .any(|w| w.kind == WarningKind::UnknownSection)
+    );
+
+    // Review fix verification (Migration 20): silent unpublication and source deletion are rejected.
+    assert!(
+        sqlx::query(
+            "UPDATE news.stories SET state='draft',published_revision_id=NULL WHERE id='alpha'"
+        )
+        .execute(&owner)
+        .await
+        .is_err()
+    );
+    assert!(
+        sqlx::query("DELETE FROM news.sources WHERE id IN (SELECT id FROM news.sources LIMIT 1)")
+            .execute(&owner)
+            .await
+            .is_err()
+    );
+
+    // #30 + #31 HTTP UI & transactional snapshot publication journey with separate editor/publisher roles.
+    auth::bootstrap(
+        &owner,
+        "edition-publisher",
+        Role::Publisher,
+        Zeroizing::new(PASSWORD.into()),
+    )
+    .await
+    .unwrap();
+    // Grant publication column updates on news.editions to a dedicated publisher DB role.
+    sqlx::raw_sql(
+        "CREATE ROLE fixture_edition_publisher LOGIN PASSWORD 'synthetic-edition-publisher';\
+         GRANT USAGE ON SCHEMA news TO fixture_edition_publisher;\
+         GRANT SELECT ON news.schema_version,news.admin_users,news.admin_sessions,news.editions,news.edition_entries,news.edition_actions,news.stories,news.story_revisions,news.publication_events TO fixture_edition_publisher;\
+         GRANT UPDATE(failed_attempts,locked_until) ON news.admin_users TO fixture_edition_publisher;\
+         GRANT UPDATE(revoked_at) ON news.admin_sessions TO fixture_edition_publisher;\
+         GRANT INSERT ON news.admin_sessions,news.admin_audit,news.editions,news.edition_entries,news.edition_actions TO fixture_edition_publisher;\
+         GRANT DELETE ON news.edition_entries TO fixture_edition_publisher;\
+         GRANT UPDATE(state,published_at,lock_version) ON news.editions TO fixture_edition_publisher;\
+         GRANT UPDATE(lock_version) ON news.stories TO fixture_edition_publisher;\
+         GRANT USAGE ON SEQUENCE news.admin_audit_id_seq,news.edition_actions_id_seq TO fixture_edition_publisher;",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
+    let mut pub_url = url::Url::parse(&database).unwrap();
+    pub_url.set_username("fixture_edition_publisher").unwrap();
+    pub_url
+        .set_password(Some("synthetic-edition-publisher"))
+        .unwrap();
+    let pub_config = Arc::new(self::config(&reader_url, Some(pub_url.as_str())));
+    let pub_writer = persistence::editor_pool(&pub_config).unwrap();
+    let pub_app =
+        web::router_with_editor(pub_config.clone(), reader.clone(), Some(pub_writer.clone()));
+    let pub_auth = AuthService::new(
+        pub_writer.clone(),
+        &url::Url::parse("https://news.invalid").unwrap(),
+    );
+    let (_editor_session, editor_cookie, editor_csrf) =
+        login_as(&pub_app, &pub_auth, "edition-editor").await;
+    let (_publisher_session, publisher_cookie, publisher_csrf) =
+        login_as(&pub_app, &pub_auth, "edition-publisher").await;
+
+    // Board requires auth and emits X-Robots-Tag: noindex on 200 OK.
+    assert_eq!(
+        http_get(&pub_app, "/admin/editions", None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, headers, body) = http_get(&pub_app, "/admin/editions", Some(&editor_cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["x-robots-tag"], "noindex");
+    assert!(body.contains("Créer un brouillon d’édition"));
+
+    // Create a new draft edition via POST /admin/editions.
+    let (status, headers, _) = http_post(
+        &pub_app,
+        "/admin/editions",
+        &editor_cookie,
+        &[
+            ("csrf", editor_csrf.as_str()),
+            ("date", "2026-11-25"),
+            ("reason", "PRIVATE-UI-EDITION-CREATE"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let created_path = headers["location"].to_str().unwrap().to_owned();
+    assert!(created_path.starts_with("/admin/editions/"));
+
+    // Duplicate date returns 409 Conflict with preserved input.
+    let (status, _, body) = http_post(
+        &pub_app,
+        "/admin/editions",
+        &editor_cookie,
+        &[
+            ("csrf", editor_csrf.as_str()),
+            ("date", "2026-11-25"),
+            ("reason", "PRIVATE-UI-DUPLICATE-KEEP"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body.contains("PRIVATE-UI-DUPLICATE-KEEP"));
+
+    // Nonpersistent add + preview writes zero actions and shows composition warnings.
+    let actions_before: i64 = sqlx::query_scalar("SELECT count(*) FROM news.edition_actions")
+        .fetch_one(&owner)
+        .await
+        .unwrap();
+    let (status, _, body) = http_post(
+        &pub_app,
+        &created_path,
+        &editor_cookie,
+        &[
+            ("csrf", editor_csrf.as_str()),
+            ("version", "1"),
+            ("rows", "0"),
+            ("choices_after", ""),
+            ("reason", "PRIVATE-PREVIEW-NOTE"),
+            ("intent", "add:alpha"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Prévisualisation non enregistrée"));
+    assert!(body.contains("PRIVATE-PREVIEW-NOTE"));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM news.edition_actions")
+            .fetch_one(&owner)
+            .await
+            .unwrap(),
+        actions_before
+    );
+
+    // Save two stories in explicit order (choice-01 first, alpha second and chosen as lead).
+    let (status, _, _) = http_post(
+        &pub_app,
+        &created_path,
+        &editor_cookie,
+        &[
+            ("csrf", editor_csrf.as_str()),
+            ("version", "1"),
+            ("rows", "2"),
+            ("choices_after", ""),
+            ("story_0", "choice-01"),
+            ("revision_0", "revision-choice-01"),
+            ("section_0", "international"),
+            ("story_version_0", "0"),
+            ("story_1", "alpha"),
+            ("revision_1", "revision-alpha"),
+            ("section_1", "belgium"),
+            ("story_version_1", "1"),
+            ("lead", "alpha"),
+            ("reason", "PRIVATE-UI-SAVE-SELECTION"),
+            ("intent", "save"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+
+    // Editor cannot publish an edition (403 Forbidden).
+    let publish_path = format!("{created_path}/publish");
+    let (status, _, _) = http_post(
+        &pub_app,
+        &publish_path,
+        &editor_cookie,
+        &[
+            ("csrf", editor_csrf.as_str()),
+            ("version", "2"),
+            ("reason", "EDITOR-CANNOT-PUBLISH"),
+            ("confirm_warnings", "yes"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Publisher must explicitly confirm composition warnings (2 stories < min_stories=3).
+    let (status, _, body) = http_post(
+        &pub_app,
+        &publish_path,
+        &publisher_cookie,
+        &[
+            ("csrf", publisher_csrf.as_str()),
+            ("version", "2"),
+            ("reason", "PUBLIC-PARTIAL-UNCONFIRMED"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("PUBLIC-PARTIAL-UNCONFIRMED"));
+
+    // Publisher explicitly confirms warnings and publishes the immutable edition snapshot.
+    let (status, _, _) = http_post(
+        &pub_app,
+        &publish_path,
+        &publisher_cookie,
+        &[
+            ("csrf", publisher_csrf.as_str()),
+            ("version", "2"),
+            ("reason", "PUBLIC-EDITION-PUBLISH"),
+            ("confirm_warnings", "yes"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+
+    // Subsequent edit or duplicate publication of the published edition is rejected (409 Conflict).
+    let (status, _, _) = http_post(
+        &pub_app,
+        &publish_path,
+        &publisher_cookie,
+        &[
+            ("csrf", publisher_csrf.as_str()),
+            ("version", "3"),
+            ("reason", "PUBLIC-DUPLICATE-PUBLISH"),
+            ("confirm_warnings", "yes"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Public edition page shows explicit order, lead badge, reading-time estimate, and snapshot links.
+    let (status, _, public_ed) = http_get(&pub_app, "/edition/2026-11-25", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(public_ed.contains("Temps de lecture estimé"));
+    assert!(public_ed.contains("À la une"));
+    assert!(public_ed.contains("/story/choice-01?revision=revision-choice-01"));
+    assert!(public_ed.contains("/story/alpha?revision=revision-alpha"));
+    assert!(
+        public_ed.find("choice-01").unwrap() < public_ed.find("alpha").unwrap(),
+        "explicit order preserved on public edition"
+    );
+
+    // Correct choice-01 and withdraw alpha; verify historical snapshot overlays without erasing archive.
+    sqlx::raw_sql(
+        "INSERT INTO news.story_revisions(id,story_id,number,title,body,language,format,kind,actor_id) \
+         VALUES ('revision-choice-01-v2','choice-01',2,'Choice 01 Corrected','[{\"type\":\"paragraph\",\"text\":\"Texte corrige.\"}]','fr','brief','reporting','synthetic-owner');\
+         INSERT INTO news.publication_events(story_id,revision_id,actor_id,action,public_reason) \
+         VALUES ('choice-01','revision-choice-01-v2','synthetic-owner','corrected','PUBLIC-CORRECTION-SNAPSHOT');\
+         UPDATE news.stories SET current_revision_id='revision-choice-01-v2',published_revision_id='revision-choice-01-v2',lock_version=lock_version+1 WHERE id='choice-01';\
+         INSERT INTO news.publication_events(story_id,revision_id,actor_id,action,public_reason) \
+         VALUES ('alpha','revision-alpha','synthetic-owner','withdrawn','PUBLIC-WITHDRAWAL-SNAPSHOT');\
+         UPDATE news.stories SET state='withdrawn',lock_version=lock_version+1 WHERE id='alpha';",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
+
+    let (status, _, after_overlay) = http_get(&pub_app, "/edition/2026-11-25", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(after_overlay.contains("/story/choice-01?revision=revision-choice-01"));
+    assert!(after_overlay.contains("Corrigé depuis cette édition"));
+    assert!(after_overlay.contains("Lire la version actuelle"));
+    assert!(after_overlay.contains("Article retiré"));
+    assert!(after_overlay.contains("PUBLIC-WITHDRAWAL-SNAPSHOT"));
+    assert!(after_overlay.contains("Voir l’avis de retrait"));
+
+    let (status, _, rev_page) = http_get(
+        &pub_app,
+        "/story/choice-01?revision=revision-choice-01",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(rev_page.contains("Une version corrigée plus récente existe"));
+    assert!(rev_page.contains("PUBLIC-CORRECTION-SNAPSHOT"));
+
+    let (status, _, withdrawn_page) = http_get(&pub_app, "/story/alpha", None).await;
+    assert_eq!(status, StatusCode::GONE);
+    assert!(withdrawn_page.contains("PUBLIC-WITHDRAWAL-SNAPSHOT"));
+    assert!(!withdrawn_page.contains("<article"));
+
+    pub_writer.close().await;
 
     auth::disable(&owner, "edition-editor").await.unwrap();
     assert!(matches!(

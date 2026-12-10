@@ -32,13 +32,26 @@ use std::{
 
 const MAX_BODY: usize = 64 * 1024;
 const MAX_EDITOR_BODY: usize = 4 * 1024 * 1024;
-fn body_limit(path: &str) -> usize {
-    if path == "/admin/editor" || path.starts_with("/admin/editor/") {
+fn body_limit(method: &Method, path: &str, admin_enabled: bool) -> usize {
+    if !admin_enabled || *method != Method::POST {
+        return MAX_BODY;
+    }
+    if path == "/admin/editor" {
+        return MAX_EDITOR_BODY;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if matches!(
+        parts.as_slice(),
+        ["", "admin", "editor", "story", id] | ["", "admin", "editor", "story", id, "sources"]
+            if !id.is_empty()
+    ) {
         MAX_EDITOR_BODY
     } else {
         MAX_BODY
     }
 }
+#[derive(Clone)]
+struct MatchedRoute(String);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -80,6 +93,8 @@ struct Item {
     title: String,
     href: Option<String>,
     detail: String,
+    secondary_label: Option<String>,
+    secondary_href: Option<String>,
 }
 impl Page {
     fn new(config: &Config, title: impl Into<String>, path: Option<&str>) -> Self {
@@ -153,11 +168,23 @@ pub fn router_with_editor(
 }
 fn with_boundary(routes: Router<AppState>, state: AppState) -> Router {
     routes
+        .route_layer(middleware::from_fn(tag_matched_route))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             request_boundary,
         ))
         .with_state(state)
+}
+async fn tag_matched_route(request: Request, next: Next) -> Response {
+    let matched = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|p| p.as_str().to_owned());
+    let mut response = next.run(request).await;
+    if let Some(path) = matched {
+        response.extensions_mut().insert(MatchedRoute(path));
+    }
+    response
 }
 
 fn render(config: &Config, result: Result<Page, AppError>) -> Response {
@@ -233,7 +260,9 @@ async fn home(State(state): State<AppState>) -> Response {
             .latest_edition(&state.config.editorial.publication_timezone)
             .await?
         {
-            Some(edition) => edition_page(&state, &repository, edition.edition_date, "/").await,
+            Some(edition) => {
+                edition_page(&state, &repository, edition.edition_date, "/", true).await
+            }
             None => {
                 let mut page = Page::new(&state.config, "Aucune édition publiée", Some("/"));
                 page.message = Some("Le journal ne contient encore aucune édition publiée.".into());
@@ -252,44 +281,146 @@ async fn edition(
         let Path(value) = path.map_err(|_| AppError::Validation("Invalid path."))?;
         let day = date(&value)?;
         let repository = reader(&state).await?;
-        edition_page(&state, &repository, day, &format!("/edition/{day}")).await
+        edition_page(&state, &repository, day, &format!("/edition/{day}"), false).await
     }
     .await;
     render(&state.config, result)
+}
+fn format_label(format: crate::content::ArticleFormat) -> &'static str {
+    match format {
+        crate::content::ArticleFormat::Brief => "Brève",
+        crate::content::ArticleFormat::Standard => "Article",
+        crate::content::ArticleFormat::Analysis => "Analyse",
+    }
+}
+fn kind_label(kind: ArticleKind) -> &'static str {
+    match kind {
+        ArticleKind::Reporting => "Reportage",
+        ArticleKind::Analysis => "Analyse",
+        ArticleKind::Opinion => "Opinion",
+        ArticleKind::AutomatedSummary => "Résumé automatisé",
+        ArticleKind::LegacySummary => "Résumé historique",
+        ArticleKind::LegacySynthesis => "Synthèse historique",
+    }
+}
+fn taxonomy_section_label<'a>(config: &'a Config, id: &'a str) -> &'a str {
+    if config.taxonomy.fallback.id == id {
+        return &config.taxonomy.fallback.label;
+    }
+    config
+        .taxonomy
+        .sections
+        .iter()
+        .find(|s| s.id == id)
+        .map(|s| s.label.as_str())
+        .unwrap_or(id)
 }
 async fn edition_page(
     state: &AppState,
     repository: &Repository,
     day: NaiveDate,
     canonical_path: &str,
+    is_home: bool,
 ) -> Result<Page, AppError> {
-    let edition = repository
-        .edition(day, &state.config.editorial.publication_timezone)
+    let snapshot = repository
+        .edition_snapshot(day, &state.config.editorial.publication_timezone)
         .await?;
     let mut page = Page::new(
         &state.config,
-        format!("Édition du {day}"),
+        format!("Édition du {}", snapshot.edition.edition_date),
         Some(canonical_path),
     );
-    for entry in repository.edition_entries(&edition.id).await? {
+    let mut total_words: u64 = 0;
+    let mut approx_count: usize = 0;
+    let mut readable_count: usize = 0;
+    for entry in snapshot.entries {
+        let section = taxonomy_section_label(&state.config, &entry.section);
+        let prefix = if entry.is_lead { "À la une · " } else { "" };
         match entry.revision {
-            Some(revision) => page.items.push(Item {
-                title: revision.title,
-                href: Some(with_query(
-                    &path_segment("story", &entry.story_id),
-                    &[("revision", &entry.revision_id)],
-                )),
-                detail: entry.section,
-            }),
-            None => page.items.push(Item {
-                title: "Article retiré".into(),
-                href: None,
-                detail: entry.section,
-            }),
+            Some(revision) => {
+                readable_count += 1;
+                let words = crate::length::body_words(&revision.body);
+                total_words += u64::from(words);
+                if !crate::length::supported(&revision.language) {
+                    approx_count += 1;
+                }
+                let mut detail = format!(
+                    "{prefix}{section} · {} · {}",
+                    format_label(revision.format),
+                    kind_label(revision.kind)
+                );
+                if entry.corrected {
+                    detail.push_str(" · Corrigé depuis cette édition");
+                }
+                let (secondary_label, secondary_href) = if entry.corrected {
+                    (
+                        Some("Lire la version actuelle".into()),
+                        Some(path_segment("story", &entry.story_id)),
+                    )
+                } else {
+                    (None, None)
+                };
+                page.items.push(Item {
+                    title: revision.title,
+                    href: Some(with_query(
+                        &path_segment("story", &entry.story_id),
+                        &[("revision", &entry.revision_id)],
+                    )),
+                    detail,
+                    secondary_label,
+                    secondary_href,
+                });
+            }
+            None => {
+                let mut detail = format!("{prefix}{section}");
+                if let Some(reason) = entry.withdrawal_reason {
+                    detail.push_str(" · Avis de retrait : ");
+                    detail.push_str(&reason);
+                }
+                page.items.push(Item {
+                    title: "Article retiré".into(),
+                    href: None,
+                    detail,
+                    secondary_label: Some("Voir l’avis de retrait".into()),
+                    secondary_href: Some(path_segment("story", &entry.story_id)),
+                });
+            }
+        }
+    }
+    let mut notes = Vec::new();
+    if is_home {
+        let zone = state
+            .config
+            .editorial
+            .publication_timezone
+            .parse::<chrono_tz::Tz>()
+            .map_err(|_| AppError::InvalidData)?;
+        let today = chrono::Utc::now().with_timezone(&zone).date_naive();
+        if snapshot.edition.edition_date < today {
+            notes.push(format!(
+                "Dernière édition publiée : {} ({}).",
+                snapshot.edition.edition_date, snapshot.edition.publication_timezone
+            ));
+        }
+    }
+    if readable_count > 0 {
+        if approx_count == 0 {
+            let minutes =
+                total_words.div_ceil(u64::from(state.config.editorial.reading_words_per_minute));
+            notes.push(format!(
+                "Temps de lecture estimé : {minutes} min ({total_words} mots)."
+            ));
+        } else {
+            notes.push(format!(
+                "{total_words} mots comptés ({approx_count} article(s) à décompte approximatif ; aucune estimation numérique globale)."
+            ));
         }
     }
     if page.items.is_empty() {
-        page.message = Some("Cette édition ne contient aucun article.".into());
+        notes.push("Cette édition ne contient aucun article.".into());
+    }
+    if !notes.is_empty() {
+        page.message = Some(notes.join(" "));
     }
     Ok(page)
 }
@@ -308,43 +439,112 @@ async fn story(
             return Err(AppError::Validation("Invalid revision ID."));
         }
         let repository = reader(&state).await?;
-        let before=query.0.get("notices_before").map(|s|s.parse::<i64>().ok().filter(|v|*v>0).ok_or(AppError::Validation("Invalid notice cursor."))).transpose()?;
-        let notices=repository.notices(&id,before,PageSize::new(20)?).await?;
-        let base=path_segment("story",&id);
-        let mut page=Page::new(&state.config,"Article retiré",Some(&base));
-        let zone=state.config.editorial.publication_timezone.parse::<chrono_tz::Tz>().map_err(|_|AppError::InvalidData)?;
-        page.notices=notices.items.into_iter().map(|r|NoticeItem {label:match r.action.as_str(){"published"=>"Publication","corrected"=>"Correction",_=>"Retrait"},reason:r.public_reason,instant:r.created_at.to_rfc3339(),date:r.created_at.with_timezone(&zone).format("%Y-%m-%d %H:%M %Z").to_string()}).collect();
-        page.notices_next=notices.next.map(|id|{let mut pairs=vec![("notices_before",id.to_string())];if let Some(revision)=revision_id{pairs.push(("revision",revision.clone()));}with_query(&base,&pairs.iter().map(|(k,v)|(*k,v.as_str())).collect::<Vec<_>>())});
-        if repository.is_withdrawn(&id).await? {
-            page.message=Some("Cet article a été retiré. Son contenu n’est plus proposé ; les motifs publics et avis conservés figurent ci-dessous.".into());
-            return Ok((StatusCode::GONE,page));
-        }
-        let revision = match revision_id {
-            Some(id) => repository.revision(id).await?,
-            None => repository.story(&id).await?,
+        let before = query
+            .0
+            .get("notices_before")
+            .map(|s| {
+                s.parse::<i64>()
+                    .ok()
+                    .filter(|v| *v > 0)
+                    .ok_or(AppError::Validation("Invalid notice cursor."))
+            })
+            .transpose()?;
+        let base = path_segment("story", &id);
+        let zone = state
+            .config
+            .editorial
+            .publication_timezone
+            .parse::<chrono_tz::Tz>()
+            .map_err(|_| AppError::InvalidData)?;
+        let snapshot = repository
+            .story_snapshot(&id, revision_id.map(String::as_str), before, &state.config.editorial)
+            .await?;
+        let format_notices = |notices: crate::content::NoticePage| {
+            let items = notices
+                .items
+                .into_iter()
+                .map(|r| NoticeItem {
+                    label: match r.action.as_str() {
+                        "published" => "Publication",
+                        "corrected" => "Correction",
+                        _ => "Retrait",
+                    },
+                    reason: r.public_reason,
+                    instant: r.created_at.to_rfc3339(),
+                    date: r
+                        .created_at
+                        .with_timezone(&zone)
+                        .format("%Y-%m-%d %H:%M %Z")
+                        .to_string(),
+                })
+                .collect();
+            let next = notices.next.map(|cursor| {
+                let mut pairs = vec![("notices_before", cursor.to_string())];
+                if let Some(revision) = revision_id {
+                    pairs.push(("revision", revision.clone()));
+                }
+                with_query(
+                    &base,
+                    &pairs
+                        .iter()
+                        .map(|(k, v)| (*k, v.as_str()))
+                        .collect::<Vec<_>>(),
+                )
+            });
+            (items, next)
         };
-        if revision.story_id != id {
-            return Err(AppError::NotFound);
+        match snapshot {
+            crate::repository::PublicStorySnapshot::Withdrawn { notices } => {
+                let mut page = Page::new(&state.config, "Article retiré", Some(&base));
+                let (items, next) = format_notices(notices);
+                page.notices = items;
+                page.notices_next = next;
+                page.message = Some("Cet article a été retiré. Son contenu n’est plus proposé ; les motifs publics et avis conservés figurent ci-dessous.".into());
+                Ok((StatusCode::GONE, page))
+            }
+            crate::repository::PublicStorySnapshot::Published {
+                revision,
+                current_revision_id,
+                notices,
+                evidence,
+                length,
+            } => {
+                let canonical_path = revision_id
+                    .map(|rev| with_query(&base, &[("revision", rev)]))
+                    .unwrap_or_else(|| base.clone());
+                let mut page = Page::new(
+                    &state.config,
+                    revision.title.clone(),
+                    Some(&canonical_path),
+                );
+                let (items, next) = format_notices(notices);
+                page.notices = items;
+                page.notices_next = next;
+                if revision_id.is_some() {
+                    let superseded = current_revision_id.as_deref() != Some(revision.id.as_str());
+                    page.message = Some(if superseded {
+                        "Vous consultez la révision conservée dans une édition. Une version corrigée plus récente existe.".into()
+                    } else {
+                        "Vous consultez la révision conservée dans une édition. La version actuelle peut être différente.".into()
+                    });
+                    page.items.push(Item {
+                        title: "Lire la version actuelle".into(),
+                        href: Some(base),
+                        detail: String::new(),
+                        secondary_label: None,
+                        secondary_href: None,
+                    });
+                }
+                page.evidence = Some(*evidence);
+                page.length = Some(*length);
+                page.legacy = matches!(
+                    revision.kind,
+                    ArticleKind::LegacySummary | ArticleKind::LegacySynthesis
+                );
+                page.article = Some(*revision);
+                Ok((StatusCode::OK, page))
+            }
         }
-        let path = path_segment("story", &id);
-        let canonical_path = revision_id
-            .map(|id| with_query(&path, &[("revision", id)]))
-            .unwrap_or(path);
-        let mut article_page=Page::new(&state.config,revision.title.clone(),Some(&canonical_path));
-        article_page.notices=page.notices;article_page.notices_next=page.notices_next;
-        let mut page=article_page;
-        if revision_id.is_some() {
-            page.message = Some("Vous consultez la révision conservée dans une édition. La version actuelle peut être différente.".into());
-            page.items.push(Item { title: "Lire la version actuelle".into(), href: Some(path_segment("story", &id)), detail: String::new() });
-        }
-        page.evidence = Some(crate::citations::Citations::new(state.pool.clone()).public(&revision).await?);
-        page.length=Some(crate::length::public_report(&state.pool,&revision,&state.config.editorial).await?);
-        page.legacy = matches!(
-            revision.kind,
-            ArticleKind::LegacySummary | ArticleKind::LegacySynthesis
-        );
-        page.article = Some(revision);
-        Ok((StatusCode::OK,page))
     }
     .await;
     match result {
@@ -390,6 +590,8 @@ async fn archive(
                 title: edition.edition_date.to_string(),
                 href: Some(format!("/edition/{}", edition.edition_date)),
                 detail: String::new(),
+                secondary_label: None,
+                secondary_href: None,
             })
             .collect();
         page.next = editions.next.map(|c| {
@@ -435,11 +637,8 @@ async fn not_found(State(state): State<AppState>) -> Response {
     render(&state.config, Err(AppError::NotFound))
 }
 async fn method_not_allowed(State(state): State<AppState>, request: Request) -> Response {
-    let allow = match request.uri().path() {
-        "/admin/login" => "GET, HEAD, POST",
-        "/admin/logout" => "POST",
-        _ => "GET, HEAD",
-    };
+    let path = request.uri().path();
+    let allow = admin_allow(path).unwrap_or("GET, HEAD");
     let mut response = message(
         &state.config,
         StatusCode::METHOD_NOT_ALLOWED,
@@ -450,6 +649,60 @@ async fn method_not_allowed(State(state): State<AppState>, request: Request) -> 
         .headers_mut()
         .insert(header::ALLOW, HeaderValue::from_static(allow));
     response
+}
+fn admin_allow(path: &str) -> Option<&'static str> {
+    if path == "/admin/login"
+        || path == "/admin/sources"
+        || path == "/admin/feeds"
+        || path == "/admin/articles"
+        || path == "/admin/editor"
+        || path == "/admin/editor/origins"
+        || path == "/admin/editor/threads"
+        || path == "/admin/editions"
+    {
+        return Some("GET, HEAD, POST");
+    }
+    if path == "/admin/logout" {
+        return Some("POST");
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    match parts.as_slice() {
+        ["", "admin", "sources" | "feeds" | "editions", _]
+        | ["", "admin", "editor", "story" | "origins" | "threads", _]
+        | ["", "admin", "editor", "story", _, "sources"]
+        | ["", "admin", "editor", "source", _, "origins"] => Some("GET, HEAD, POST"),
+        ["", "admin", "sources", _, "confirm" | "disable"]
+        | [
+            "",
+            "admin",
+            "feeds",
+            _,
+            "pause" | "resume" | "retry" | "recover" | "disable",
+        ]
+        | ["", "admin", "articles", _, "notes" | "draft" | "extract"]
+        | ["", "admin", "jobs", _, "retry"]
+        | ["", "admin", "extractions", _, "retry" | "cancel"]
+        | ["", "admin", "drafts", _, "classification" | "length"]
+        | ["", "admin", "editions", _, "publish"]
+        | [
+            "",
+            "admin",
+            "editor",
+            "story",
+            _,
+            "submit" | "review" | "publish" | "withdraw",
+        ]
+        | [
+            "",
+            "admin",
+            "editor",
+            "threads",
+            _,
+            "members" | "remove" | "split" | "merge" | "merge-prepare",
+        ]
+        | ["", "admin", "editor", "thread-actions", _, "undo"] => Some("POST"),
+        _ => None,
+    }
 }
 async fn live() -> Json<Value> {
     Json(json!({"status": "ok"}))
@@ -526,11 +779,7 @@ async fn request_boundary(State(state): State<AppState>, request: Request, next:
             .as_nanos(),
         REQUEST_SEQUENCE.fetch_add(1, Ordering::Relaxed)
     );
-    let route = request
-        .extensions()
-        .get::<MatchedPath>()
-        .map(|p| p.as_str().to_owned())
-        .unwrap_or_else(|| "unmatched".into());
+    let is_admin = request.uri().path() == "/admin" || request.uri().path().starts_with("/admin/");
     let start = Instant::now();
     let method = request.method().clone();
     let result = tokio::time::timeout(state.request_timeout, async {
@@ -554,7 +803,7 @@ async fn request_boundary(State(state): State<AppState>, request: Request, next:
             Ok(query) => query,
             Err(e) => return render(&state.config, Err(e)),
         };
-        let limit = body_limit(request.uri().path());
+        let limit = body_limit(request.method(), request.uri().path(), state.auth.is_some());
         let (mut parts, body) = request.into_parts();
         if parts
             .headers
@@ -615,6 +864,11 @@ async fn request_boundary(State(state): State<AppState>, request: Request, next:
     if method == Method::HEAD {
         *response.body_mut() = Body::empty();
     }
+    let route = response
+        .extensions_mut()
+        .remove::<MatchedRoute>()
+        .map(|r| r.0)
+        .unwrap_or_else(|| "unmatched".into());
     let status = response.status();
     let headers = response.headers_mut();
     headers.insert(
@@ -635,7 +889,7 @@ async fn request_boundary(State(state): State<AppState>, request: Request, next:
             "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
         ),
     );
-    if status.is_client_error() || status.is_server_error() || route.starts_with("/admin") {
+    if status.is_client_error() || status.is_server_error() || is_admin {
         headers.insert("x-robots-tag", HeaderValue::from_static("noindex"));
     }
     if status == StatusCode::SERVICE_UNAVAILABLE {

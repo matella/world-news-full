@@ -103,7 +103,7 @@ impl EditorialService {
     ) -> Result<EvidenceDraft, AppError> {
         check_id(id)?;
         let (mut tx, _) = self.begin(session, Permission::Edit).await?;
-        let head = load_head(&mut tx, id, None).await?;
+        let head = load_head_readonly(&mut tx, id).await?;
         let revision = load_revision(&mut tx, &head.current_revision_id).await?;
         let current = citations::private_package(&mut tx, &revision.id).await?;
         let mut chosen = revision.id.clone();
@@ -251,7 +251,7 @@ impl EditorialService {
             return Err(AppError::Validation("Invalid workflow cursor."));
         }
         let (mut tx, _) = self.begin(session, Permission::Edit).await?;
-        let head = load_head(&mut tx, id, None).await?;
+        let head = load_head_readonly(&mut tx, id).await?;
         let revision = load_revision(&mut tx, &head.current_revision_id).await?;
         if revision.story_id != id {
             return Err(AppError::InvalidData);

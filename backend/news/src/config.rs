@@ -125,17 +125,15 @@ impl Config {
                 }
                 let editor_url =
                     get("EDITOR_DATABASE_URL").ok_or("Admin requires EDITOR_DATABASE_URL")?;
-                let reader_target =
-                    Url::parse(&database_url).map_err(|_| "Invalid Postgres reader target")?;
-                let editor_target =
-                    Url::parse(&editor_url).map_err(|_| "Invalid Postgres editor target")?;
-                if reader_target.host_str() != editor_target.host_str()
-                    || reader_target.port().unwrap_or(5432) != editor_target.port().unwrap_or(5432)
-                    || reader_target.path() != editor_target.path()
+                let editor = Self::connection(&editor_url, production)?;
+                if database.get_host() != editor.get_host()
+                    || database.get_port() != editor.get_port()
+                    || database.get_database() != editor.get_database()
+                    || database.get_socket() != editor.get_socket()
                 {
                     return Err("Reader and editor must use the same database host, port and name");
                 }
-                Some(Self::connection(&editor_url, production)?)
+                Some(editor)
             }
             _ => return Err("NEWS_ADMIN_ENABLED must be true or false"),
         };
@@ -166,10 +164,9 @@ impl Config {
             .parse()
             .map_err(|_| "Invalid Postgres connection options")?;
         if production {
-            if parsed
-                .query_pairs()
-                .any(|(key, value)| key == "sslmode" && value != "verify-full")
-            {
+            if parsed.query_pairs().any(|(key, value)| {
+                matches!(key.as_ref(), "sslmode" | "ssl-mode") && value != "verify-full"
+            }) {
                 return Err("Production database TLS requires sslmode=verify-full");
             }
             database = database.ssl_mode(PgSslMode::VerifyFull);
@@ -233,6 +230,28 @@ mod tests {
                 (
                     "EDITOR_DATABASE_URL",
                     "postgres://writer:synthetic@localhost/another"
+                )
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                enabled[0],
+                enabled[1],
+                (
+                    "EDITOR_DATABASE_URL",
+                    "postgres://writer:synthetic@localhost/news?dbname=another"
+                )
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                enabled[0],
+                enabled[1],
+                (
+                    "EDITOR_DATABASE_URL",
+                    "postgres://writer:synthetic@localhost/news?host=other.invalid"
                 )
             ])
             .is_err()
@@ -315,6 +334,14 @@ mod tests {
                 ("APP_ENV", "production"),
                 ("PUBLIC_URL", "https://news.invalid"),
                 ("DATABASE_URL", "postgres://localhost/news?sslmode=disable")
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                ("APP_ENV", "production"),
+                ("PUBLIC_URL", "https://news.invalid"),
+                ("DATABASE_URL", "postgres://localhost/news?ssl-mode=disable")
             ])
             .is_err()
         );

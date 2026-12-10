@@ -184,10 +184,25 @@ pub async fn public_report(
     revision: &crate::content::Revision,
     policy: &EditorialPolicy,
 ) -> Result<Report, AppError> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| AppError::database("public_length_begin", e))?;
+    let report = public_report_in_tx(&mut tx, revision, policy).await?;
+    tx.commit()
+        .await
+        .map_err(|e| AppError::database("public_length_commit", e))?;
+    Ok(report)
+}
+pub(crate) async fn public_report_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    revision: &crate::content::Revision,
+    policy: &EditorialPolicy,
+) -> Result<Report, AppError> {
     let value: Option<serde_json::Value> =
         sqlx::query_scalar("SELECT length_metadata FROM news.public_revisions WHERE id=$1")
             .bind(&revision.id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(|e| AppError::database("public_length", e))?
             .ok_or(AppError::NotFound)?;

@@ -862,6 +862,25 @@ impl Threads {
                 eligible = false;
             }
         }
+        if eligible {
+            let after_ids: Vec<&str> = after.iter().map(|s| s.id.as_str()).collect();
+            let restored: Vec<&str> = before
+                .iter()
+                .flat_map(|s| s.members.iter().map(|m| m.story_id.as_str()))
+                .collect();
+            if !restored.is_empty()
+                && sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM news.thread_stories WHERE story_id=ANY($1) AND NOT (thread_id=ANY($2)))",
+                )
+                .bind(&restored)
+                .bind(&after_ids)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db)?
+            {
+                eligible = false;
+            }
+        }
         tx.commit().await.map_err(db)?;
         Ok(InversePreview {
             action,

@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><link rel="stylesheet" href="/admin/assets.css"><title>{{ title }} · {{ masthead }}</title></head>
+<body><header><a class="brand" href="/">{{ masthead }}</a><p>Éditions · {{ username }}</p><nav aria-label="Éditions"><a href="/admin">Accueil</a> · <a href="/admin/editions">Éditions</a> · <a href="/admin/editor">Rédaction</a> · <a href="/admin/pipeline">Sources et traitements</a></nav></header>
+<main id="main"><h1>{{ title }}</h1>
+{% if let Some(text) = message %}<p role="status">{{ text }}</p>{% endif %}
+
+{% if let Some(d) = detail %}
+<p>Date : <strong>{{ d.edition_date }}</strong> ({{ d.publication_timezone }}) · État : <strong>{{ d.state_label }}</strong> · Version de contrôle : {{ d.lock_version }}.</p>
+{% if let Some(url) = d.public_href %}<p><a href="{{ url }}">Lire l’édition publiée comme un lecteur</a></p>{% endif %}
+
+<section aria-labelledby="edition-budget">
+<h2 id="edition-budget">Budget de lecture et observations</h2>
+<p>Articles sélectionnés : <strong>{{ d.item_count }}</strong> (cible {{ d.min_stories }}–{{ d.max_stories }}) · Mots du corps : <strong>{{ d.total_words }}</strong> · {% if let Some(min) = d.estimated_minutes %}Temps de lecture estimé : <strong>{{ min }} min</strong> (cible {{ d.target_minutes }} min){% else if d.has_approximate %}Temps de lecture global non chiffré ({{ d.approximate_articles }} article(s) à décompte approximatif){% else %}Temps de lecture non chiffré{% endif %}.</p>
+{% if d.warnings.is_empty() %}<p>Aucun avertissement de composition à la lecture.</p>{% else %}<ul>{% for w in d.warnings %}<li>{{ w }}</li>{% endfor %}</ul>{% endif %}
+</section>
+
+{% if d.is_draft %}
+<section aria-labelledby="edition-compose">
+<h2 id="edition-compose">Composer le brouillon d’édition</h2>
+<p>L’ordre, l’article principal et les rubriques sont choisis explicitement. Prévisualiser, réordonner ou paginer ne modifie pas la base de données. Enregistrer conserve le brouillon privé sans publier d’article ni d’édition.</p>
+<form action="{{ d.action }}" method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="version" value="{{ d.form_version }}">
+<input type="hidden" name="rows" value="{{ d.rows.len() }}">
+<input type="hidden" name="choices_after" value="{{ d.choices_after }}">
+
+{% if d.rows.is_empty() %}
+<p>Aucun article sélectionné pour le moment. Ajoutez des articles publiés ci-dessous.</p>
+{% else %}
+<div class="scroll"><table><thead><tr><th scope="col">Position</th><th scope="col">Une</th><th scope="col">Article et révision</th><th scope="col">Rubrique</th><th scope="col">Format / Nature</th><th scope="col">Version / État actuel</th><th scope="col">Actions</th></tr></thead><tbody>
+{% for row in d.rows %}{% let i = loop.index0 %}
+<tr>
+<td>{{ loop.index }}<input type="hidden" name="story_{{ i }}" value="{{ row.story_id }}"><input type="hidden" name="revision_{{ i }}" value="{{ row.revision_id }}"><input type="hidden" name="story_version_{{ i }}" value="{{ row.expected_story_version }}"></td>
+<td><label><input type="radio" name="lead" value="{{ row.story_id }}"{% if row.is_lead %} checked{% endif %}> Principal</label></td>
+<td><strong>{{ row.title }}</strong><br>ID : {{ row.story_id }} · Rév. : {{ row.revision_id }}{% if let Some(w) = row.words %} · {{ w }} mots{% endif %}</td>
+<td><label for="section_{{ i }}">Rubrique</label><select id="section_{{ i }}" name="section_{{ i }}">{% for s in d.sections %}<option value="{{ s.id }}"{% if s.id == row.section %} selected{% endif %}>{{ s.label }}</option>{% endfor %}</select></td>
+<td>{{ row.meta_label }}</td>
+<td>{{ row.status_label }}{% if row.can_refresh %}<br><button type="submit" name="intent" value="refresh:{{ i }}" formnovalidate>Actualiser vers v{{ row.current_version }}</button>{% endif %}</td>
+<td>{% if !loop.first %}<button type="submit" name="intent" value="up:{{ i }}" formnovalidate>Monter</button> {% endif %}{% if !loop.last %}<button type="submit" name="intent" value="down:{{ i }}" formnovalidate>Descendre</button> {% endif %}<button type="submit" name="intent" value="remove:{{ i }}" formnovalidate>Retirer</button></td>
+</tr>
+{% endfor %}
+</tbody></table></div>
+{% endif %}
+
+<label for="field-reason">Motif privé de cette modification du brouillon</label>
+<textarea id="field-reason" name="reason" rows="3">
+{{ d.reason }}</textarea>
+<p><button type="submit" name="intent" value="preview" formnovalidate>Prévisualiser sans enregistrer</button> <button type="submit" name="intent" value="save">Enregistrer le brouillon privé</button></p>
+
+<section aria-labelledby="edition-choices">
+<h3 id="edition-choices">Articles publiés disponibles</h3>
+{% if d.choices.is_empty() %}<p>Aucun article publié sur cette page.</p>{% else %}
+<div class="scroll"><table><thead><tr><th scope="col">Titre</th><th scope="col">Rubrique proposée</th><th scope="col">Format / Langue</th><th scope="col">Version</th><th scope="col">Ajouter</th></tr></thead><tbody>
+{% for c in d.choices %}
+<tr>
+<td><strong>{{ c.title }}</strong><br>{{ c.id }}</td>
+<td>{{ c.section_label }}</td>
+<td>{{ c.format_label }} · {{ c.language }}</td>
+<td>v{{ c.lock_version }} ({{ c.state_label }})</td>
+<td>{% if c.can_add %}<button type="submit" name="intent" value="add:{{ c.id }}" formnovalidate>Ajouter à la sélection</button>{% else %}Indisponible{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody></table></div>
+{% endif %}
+{% if let Some(next_after) = d.choices_next %}<p><button type="submit" name="intent" value="choices_page:{{ next_after }}" formnovalidate>Afficher les articles publiés suivants</button></p>{% endif %}
+{% if !d.choices_after.is_empty() %}<p><button type="submit" name="intent" value="choices_page:" formnovalidate>Revenir au début des articles publiés</button></p>{% endif %}
+</section>
+</form>
+</section>
+
+{% if publisher %}
+<section class="form" aria-labelledby="edition-publish">
+<h2 id="edition-publish">Publier cette édition (instantané immuable)</h2>
+<p>La publication fige définitivement la liste des articles, leur ordre, l’article principal et leurs révisions exactes. Une édition publiée ne peut plus être modifiée.</p>
+<form action="{{ d.publish_action }}" method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="version" value="{{ d.lock_version }}">
+<label for="field-publish-reason">Motif de publication de l’édition</label>
+<textarea id="field-publish-reason" name="reason" rows="3" required>
+{{ d.publish_reason }}</textarea>
+{% if !d.saved_warnings.is_empty() %}
+<label><input type="checkbox" name="confirm_warnings" value="yes"{% if d.confirm_warnings %} checked{% endif %}> Je confirme explicitement la publication malgré les {{ d.saved_warnings.len() }} avertissement(s) de composition ci-dessus</label>
+{% endif %}
+<button type="submit">Publier cette édition</button>
+</form>
+</section>
+{% else %}
+<p>Seul un responsable de publication peut publier définitivement une édition.</p>
+{% endif %}
+
+{% else %}
+<section aria-labelledby="edition-snapshot">
+<h2 id="edition-snapshot">Contenu figé de l’édition publiée</h2>
+{% if d.rows.is_empty() %}<p>Aucun article enregistré.</p>{% else %}
+<div class="scroll"><table><thead><tr><th scope="col">Position</th><th scope="col">Une</th><th scope="col">Article et révision figée</th><th scope="col">Rubrique</th><th scope="col">Format / Nature</th><th scope="col">État actuel</th></tr></thead><tbody>
+{% for row in d.rows %}
+<tr>
+<td>{{ loop.index }}</td>
+<td>{% if row.is_lead %}À la une{% else %}—{% endif %}</td>
+<td><strong>{{ row.title }}</strong><br>{{ row.story_id }} · {{ row.revision_id }}{% if let Some(w) = row.words %} · {{ w }} mots{% endif %}</td>
+<td>{{ row.section }}</td>
+<td>{{ row.meta_label }}</td>
+<td>{{ row.status_label }}</td>
+</tr>
+{% endfor %}
+</tbody></table></div>
+{% endif %}
+</section>
+{% endif %}
+
+<section aria-labelledby="edition-history">
+<h2 id="edition-history">Historique privé de l’édition</h2>
+{% if d.history.is_empty() %}<p>Aucune action enregistrée (édition importée sans acteur inventé).</p>{% else %}
+<div class="scroll"><table><thead><tr><th scope="col">Date</th><th scope="col">Action</th><th scope="col">Version</th><th scope="col">Acteur</th><th scope="col">Motif</th></tr></thead><tbody>
+{% for h in d.history %}
+<tr><td>{{ h.created_at }}</td><td>{{ h.action }}</td><td>v{{ h.lock_version }}</td><td>{{ h.actor_id }}</td><td>{{ h.reason }}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% if let Some(url) = d.history_next %}<p><a rel="next" href="{{ url }}">Historique plus ancien</a></p>{% endif %}
+{% endif %}
+</section>
+
+{% else %}
+<nav aria-label="Filtrer les éditions"><a href="/admin/editions?filter=drafts">Brouillons</a> · <a href="/admin/editions?filter=all">Toutes les éditions</a></nav>
+<section aria-labelledby="editions-list">
+<h2 id="editions-list">Liste des éditions</h2>
+{% if cards.is_empty() %}<p>Aucune édition dans cette vue.</p>{% else %}
+<div class="scroll"><table><thead><tr><th scope="col">Date</th><th scope="col">Fuseau</th><th scope="col">État</th><th scope="col">Articles</th><th scope="col">Version</th><th scope="col">Actions</th></tr></thead><tbody>
+{% for card in cards %}
+<tr>
+<td><strong>{{ card.edition_date }}</strong></td>
+<td>{{ card.publication_timezone }}</td>
+<td>{{ card.state_label }}</td>
+<td>{{ card.story_count }}</td>
+<td>v{{ card.lock_version }}</td>
+<td><a href="{{ card.href }}">Ouvrir</a>{% if let Some(pub_url) = card.public_href %} · <a href="{{ pub_url }}">Vue publique</a>{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody></table></div>
+{% endif %}
+{% if let Some(url) = next %}<p><a rel="next" href="{{ url }}">Éditions plus anciennes</a></p>{% endif %}
+</section>
+
+<section class="form" aria-labelledby="edition-create">
+<h2 id="edition-create">Créer un brouillon d’édition</h2>
+<p>Fuseau configuré : <strong>{{ timezone }}</strong>. La création ouvre un brouillon privé vide sans publication automatique.</p>
+<form action="/admin/editions" method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Date de l’édition (AAAA-MM-JJ)<input type="date" name="date" value="{{ create_date }}" required></label>
+<label for="field-create-reason">Motif privé de création</label>
+<textarea id="field-create-reason" name="reason" rows="3" required>
+{{ create_reason }}</textarea>
+<button type="submit">Créer le brouillon</button>
+</form>
+</section>
+{% endif %}
+</main><footer><p>Les brouillons d’édition restent privés jusqu’à une publication explicite par un responsable.</p><form action="/admin/logout" method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">Se déconnecter</button></form></footer></body></html>

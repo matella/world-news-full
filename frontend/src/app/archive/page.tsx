@@ -35,7 +35,7 @@ function dayLabel(date: string) {
 export default async function Archive({
   searchParams,
 }: {
-  searchParams?: Promise<Record<string, string | undefined>>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const t = resolveTheme((searchParams ? await searchParams : {}) || {});
   const eds = await editionDates();

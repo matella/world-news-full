@@ -59,7 +59,7 @@ export default async function StoryPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams?: Promise<Record<string, string | undefined>>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { id } = await params;
   if (!validStoryId(id)) notFound();
@@ -96,9 +96,9 @@ export default async function StoryPage({
                 <ul className="tl">
                   {thread.map((e) => (
                     <li key={e.id} className={e.current ? "cur" : ""}>
-                      <div className="d">{dayLabel(e.edition_date)} · ◆ {e.origin_count}</div>
+                      <div className="d">{e.edition_date ? dayLabel(e.edition_date) : ""} · ◆ {e.origin_count}</div>
                       <div className="h">
-                        {e.current ? e.title : <a href={`/story/${e.id}`}>{e.title}</a>}
+                        {e.current ? e.title : <a href={`/story/${encodeURIComponent(e.id)}`}>{e.title}</a>}
                       </div>
                     </li>
                   ))}

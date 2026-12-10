@@ -1,3 +1,4 @@
+mod editions;
 mod editor;
 mod evidence;
 mod origins;
@@ -36,6 +37,7 @@ pub(super) fn routes(state: AppState) -> Router<AppState> {
         .route("/admin/publishing", get(publishing))
         .merge(pipeline::routes())
         .merge(editor::routes())
+        .merge(editions::routes())
         .merge(evidence::routes())
         .merge(origins::routes())
         .route("/admin/{*rest}", get(super::not_found))
@@ -75,6 +77,7 @@ async fn guard(State(state): State<AppState>, mut request: Request, next: Next) 
                 "/admin/editor/story/{id}/review"
                     | "/admin/editor/story/{id}/publish"
                     | "/admin/editor/story/{id}/withdraw"
+                    | "/admin/editions/{id}/publish"
             )
             || path == "/admin/editor/threads"
             || path.starts_with("/admin/editor/threads/")
@@ -93,7 +96,7 @@ async fn guard(State(state): State<AppState>, mut request: Request, next: Next) 
     }
     if unsafe_method {
         let (parts, body) = request.into_parts();
-        let limit = body_limit(parts.uri.path());
+        let limit = body_limit(&parts.method, parts.uri.path(), true);
         let bytes = match to_bytes(body, limit).await {
             Ok(bytes) => bytes,
             Err(_) => return failure(&state, AuthError::InvalidInput),
@@ -188,6 +191,8 @@ fn failure(state: &AppState, error: AuthError) -> Response {
             title: "Se connecter".into(),
             href: Some("/admin/login".into()),
             detail: String::new(),
+            secondary_label: None,
+            secondary_href: None,
         });
     }
     let mut response = render_status(status, page);

@@ -8,3 +8,23 @@ export function validStoryId(value: string): boolean {
   // Legacy ID syntax is unknown; allow a bounded opaque segment, not only UUIDs.
   return value.length > 0 && value.length <= 200 && !/[\s\x00-\x1f\x7f/\\]/.test(value);
 }
+
+export function safeExternalUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed !== value || trimmed.length > 2048) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
+export function firstQueryValue(value: string | string[] | undefined): string {
+  return Array.isArray(value) ? (value[0] ?? '') : (value ?? '');
+}

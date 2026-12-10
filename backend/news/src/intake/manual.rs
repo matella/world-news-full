@@ -32,6 +32,7 @@ impl ArticleTransport for ArticleClient {
 pub struct IntakeService {
     pool: PgPool,
     transport: Arc<dyn ArticleTransport>,
+    policy: Arc<crate::domain::EditorialPolicy>,
 }
 pub struct ManualLink {
     pub source_id: String,
@@ -74,6 +75,20 @@ pub(crate) struct Context {
     pub(crate) url: String,
     pub(crate) version: i64,
 }
+pub(crate) fn allowed_article_url(article_url: &str, homepage_url: &str) -> bool {
+    crate::registry::registry_url(article_url)
+        && Url::parse(article_url)
+            .ok()
+            .zip(Url::parse(homepage_url).ok())
+            .is_some_and(|(a, b)| {
+                a.host_str() == b.host_str()
+                    && !(b.scheme() == "https" && a.scheme() != "https")
+                    && matches!(
+                        (a.scheme(), a.port_or_known_default()),
+                        ("http", Some(80)) | ("https", Some(443))
+                    )
+            })
+}
 impl Context {
     fn storage_allowed(&self) -> bool {
         self.spec.validate().is_ok() && self.spec.effective_storage() != StoragePolicy::MetadataOnly
@@ -81,11 +96,7 @@ impl Context {
     pub(crate) fn may_fetch(&self) -> bool {
         self.spec.enabled
             && self.storage_allowed()
-            && crate::registry::registry_url(&self.url)
-            && Url::parse(&self.url)
-                .ok()
-                .zip(Url::parse(&self.spec.homepage_url).ok())
-                .is_some_and(|(a, b)| a.host_str() == b.host_str())
+            && allowed_article_url(&self.url, &self.spec.homepage_url)
     }
     fn policy(&self) -> Value {
         json!({"rights_status":self.spec.rights_status,"storage":self.spec.effective_storage(),"display":self.spec.effective_display(),"terms_url":self.spec.terms_url,"rights_note":self.spec.rights_note,"source_version":self.source_version,"input_trust":"untrusted_data","extractor":"plain-article-v1"})
@@ -93,13 +104,29 @@ impl Context {
 }
 impl IntakeService {
     pub fn new(pool: PgPool, public_url: &Url) -> Result<Self, FetchError> {
+        Self::with_policy(
+            pool,
+            public_url,
+            Arc::new(crate::domain::EditorialPolicy::repository()),
+        )
+    }
+    pub fn with_policy(
+        pool: PgPool,
+        public_url: &Url,
+        policy: Arc<crate::domain::EditorialPolicy>,
+    ) -> Result<Self, FetchError> {
         Ok(Self {
             pool,
             transport: Arc::new(ArticleClient::new(SafeHttp::new(public_url)?)),
+            policy,
         })
     }
     pub fn with_transport(pool: PgPool, transport: Arc<dyn ArticleTransport>) -> Self {
-        Self { pool, transport }
+        Self {
+            pool,
+            transport,
+            policy: Arc::new(crate::domain::EditorialPolicy::repository()),
+        }
     }
     pub async fn head(&self, session: &Session, id: &str) -> Result<IntakeHead, AppError> {
         let (mut tx, _) = auth::begin_authorised(&self.pool, session, Permission::Edit).await?;
@@ -211,7 +238,7 @@ impl IntakeService {
                 &actor,
                 &draft.id,
                 draft.input,
-                &crate::domain::EditorialPolicy::repository(),
+                &self.policy,
             )
             .await?;
             sqlx::query("INSERT INTO news.intake_draft_links(snapshot_id,story_id,initial_revision_id) VALUES($1,$2,$3)").bind(snapshot).bind(head.id).bind(head.current_revision_id).execute(&mut *tx).await.map_err(db)?;
@@ -237,14 +264,14 @@ impl IntakeService {
             return Err(AppError::Validation("Invalid manual link metadata."));
         }
         let (mut tx, actor) = auth::begin_authorised(&self.pool, session, Permission::Edit).await?;
-        let (source_version, spec) = source(&mut tx, &input.source_id).await?;
-        let digest = format!("{:x}", Sha256::digest(canonical.as_bytes()));
-        let key = format!("url-v1:{digest}");
-        let id = format!("feed-url-v1-{digest}");
         sqlx::query("SELECT pg_advisory_xact_lock(781642901)")
             .execute(&mut *tx)
             .await
             .map_err(db)?;
+        let (source_version, spec) = source(&mut tx, &input.source_id).await?;
+        let digest = format!("{:x}", Sha256::digest(canonical.as_bytes()));
+        let key = format!("url-v1:{digest}");
+        let id = format!("feed-url-v1-{digest}");
         if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM news.source_articles WHERE canonical_key=$1 OR original_url=$2 OR original_url=$3)").bind(&key).bind(&input.url).bind(&canonical).fetch_one(&mut *tx).await.map_err(db)? {return Err(AppError::Conflict);}
         let metadata = json!({"normalizer_version":1,"canonical_url":canonical,"input_trust":"untrusted_data","origin":"manual_link_metadata","fetched_at_semantics":"metadata_ingestion"});
         sqlx::query("INSERT INTO news.source_articles(id,source_id,canonical_key,original_url,title,language,usage_policy,extraction_state,metadata) VALUES($1,$2,$3,$4,$5,$6,'metadata_only','metadata_only',$7)").bind(&id).bind(&input.source_id).bind(key).bind(&input.url).bind(input.title.trim()).bind(&input.language).bind(Json(metadata)).execute(&mut *tx).await.map_err(db)?;

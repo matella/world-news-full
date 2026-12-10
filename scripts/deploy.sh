@@ -7,7 +7,7 @@ set -euo pipefail
 #   ./scripts/deploy.sh ai-service abcd123
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PROJECT="$1"
+PROJECT="${1:-}"
 TAG="${2:-}"
 
 if [ -z "$PROJECT" ]; then
@@ -28,24 +28,28 @@ case "$PROJECT" in
     BUILD_CONTEXT="frontend"
     DOCKERFILE="$REPO_ROOT/frontend/Dockerfile"
     K8S_NAME="frontend"
+    K8S_MANIFEST="k8s/frontend.yaml"
     ;;
   ai-service|ai_service)
     IMAGE_NAME="world-news-ai-service"
-    BUILD_CONTEXT="backend/ai-service"
-    DOCKERFILE="$REPO_ROOT/backend/ai-service/Dockerfile"
+    BUILD_CONTEXT="."
+    DOCKERFILE="$REPO_ROOT/docker/Dockerfiles/ai.Dockerfile"
     K8S_NAME="ai-service"
+    K8S_MANIFEST="k8s/ai-service.yaml"
     ;;
   api-gateway|api_gateway)
     IMAGE_NAME="world-news-api-gateway"
-    BUILD_CONTEXT="backend/api-gateway"
-    DOCKERFILE="$REPO_ROOT/backend/api-gateway/Dockerfile"
+    BUILD_CONTEXT="."
+    DOCKERFILE="$REPO_ROOT/docker/Dockerfiles/api.Dockerfile"
     K8S_NAME="api-gateway"
+    K8S_MANIFEST="k8s/api-gateway.yaml"
     ;;
   scraper)
     IMAGE_NAME="world-news-scraper"
-    BUILD_CONTEXT="backend/scraper"
-    DOCKERFILE="$REPO_ROOT/backend/scraper/Dockerfile"
+    BUILD_CONTEXT="."
+    DOCKERFILE="$REPO_ROOT/docker/Dockerfiles/scraper.Dockerfile"
     K8S_NAME="scraper"
+    K8S_MANIFEST="k8s/scraper.yaml"
     ;;
   *)
     echo "Unknown project: $PROJECT" >&2
@@ -74,15 +78,16 @@ else
 please configure a registry or run this script on the k3s host where ctr is available."
 fi
 
-echo "Updating Kubernetes deployment '${K8S_NAME}' to image ${IMAGE_NAME}:${TAG}"
-if kubectl -n default set image deployment/${K8S_NAME} ${K8S_NAME}=${IMAGE_NAME}:${TAG} --record; then
+K8S_NAMESPACE="${K8S_NAMESPACE:-world-news}"
+echo "Updating Kubernetes deployment '${K8S_NAME}' in namespace '${K8S_NAMESPACE}' to image ${IMAGE_NAME}:${TAG}"
+if kubectl -n "${K8S_NAMESPACE}" set image "deployment/${K8S_NAME}" "${K8S_NAME}=${IMAGE_NAME}:${TAG}"; then
   echo "Deployment updated via kubectl set image"
 else
-  echo "kubectl set image failed — trying to apply k8s manifest at k8s/${PROJECT}-deployment.yaml if present"
-  if [ -f "$REPO_ROOT/k8s/${PROJECT}-deployment.yaml" ]; then
-    kubectl apply -f "$REPO_ROOT/k8s/${PROJECT}-deployment.yaml"
+  echo "kubectl set image failed — trying to apply k8s manifest at ${K8S_MANIFEST} if present"
+  if [ -f "$REPO_ROOT/${K8S_MANIFEST}" ]; then
+    kubectl apply -f "$REPO_ROOT/${K8S_MANIFEST}"
   else
-    echo "No manifest found at k8s/${PROJECT}-deployment.yaml — please create one or update your cluster manually." >&2
+    echo "No manifest found at ${K8S_MANIFEST} — please create one or update your cluster manually." >&2
     exit 5
   fi
 fi

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><link rel="stylesheet" href="/admin/assets.css"><title>{{ title }} · {{ masthead }}</title></head>
-<body><header><a class="brand" href="/">{{ masthead }}</a><p>Rédaction · {{ username }}</p><nav aria-label="Rédaction"><a href="/admin/editor">Brouillons</a> · <a href="/admin/editor/new">Écrire un article</a> · <a href="/admin/pipeline">Sources et traitements</a></nav></header>
+<body><header><a class="brand" href="/">{{ masthead }}</a><p>Rédaction · {{ username }}</p><nav aria-label="Rédaction"><a href="/admin/editions">Éditions</a> · <a href="/admin/editor">Brouillons</a> · <a href="/admin/editor/new">Écrire un article</a> · <a href="/admin/pipeline">Sources et traitements</a></nav></header>
 <main id="main"><h1>{{ title }}</h1>
 {% if let Some(text) = message %}<p role="status">{{ text }}</p>{% endif %}
 {% if let Some(url) = details %}<p><a href="{{ url }}">Voir la version enregistrée, ses sources, son classement et sa longueur</a></p>{% endif %}

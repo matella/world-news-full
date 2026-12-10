@@ -652,7 +652,7 @@ async fn submit(
             let Some(auth) = &state.auth else {
                 return fail(&state, AppError::Unavailable);
             };
-            if let Err(error) = auth.authorise(&session, Permission::Edit).await {
+            if let Err(error) = auth.reauthorise(&session, Permission::Edit).await {
                 return super::failure(&state, error);
             }
             let mut v = with_form(view(&state, &session, "Saisie à récupérer"), fields);

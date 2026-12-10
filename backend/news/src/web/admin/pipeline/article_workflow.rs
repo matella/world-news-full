@@ -500,7 +500,7 @@ async fn command(
     let Some(auth) = &state.auth else {
         return error(&state, AppError::Unavailable);
     };
-    if let Err(e) = auth.authorise(&session, op.permission()).await {
+    if let Err(e) = auth.reauthorise(&session, op.permission()).await {
         return super::super::failure(&state, e);
     }
     match view(

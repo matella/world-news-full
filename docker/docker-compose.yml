@@ -10,6 +10,11 @@ services:
       - "127.0.0.1:5433:5432"
     volumes:
       - worldnews_pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U worldnews -d worldnews"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
     restart: unless-stopped
 
   frontend:
@@ -24,7 +29,8 @@ services:
       - "127.0.0.1:3012:3000"
     restart: unless-stopped
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
 
 volumes:
   worldnews_pgdata:

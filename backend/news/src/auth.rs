@@ -226,7 +226,6 @@ impl AuthService {
         if !persistence::schema_available(&self.pool).await {
             return Err(AuthError::Unavailable);
         }
-        let mut tx = self.pool.begin().await.map_err(db)?;
         #[derive(sqlx::FromRow)]
         struct User {
             id: String,
@@ -235,28 +234,50 @@ impl AuthService {
             locked: bool,
             attempts: i16,
         }
-        let user = sqlx::query_as::<_,User>("SELECT id,password_hash,active,COALESCE(locked_until>now(),false) AS locked,(CASE WHEN locked_until<=now() THEN 0 ELSE failed_attempts END)::smallint AS attempts FROM news.admin_users WHERE id=$1 FOR UPDATE")
-            .bind(username).fetch_optional(&mut *tx).await.map_err(db)?;
-        let usable = user.as_ref().is_some_and(|u| u.active && !u.locked);
-        let hash = if usable {
-            user.as_ref().expect("usable user").password_hash.clone()
+        let precheck = sqlx::query_as::<_, User>("SELECT id,password_hash,active,COALESCE(locked_until>now(),false) AS locked,(CASE WHEN locked_until<=now() THEN 0 ELSE failed_attempts END)::smallint AS attempts FROM news.admin_users WHERE id=$1")
+            .bind(username)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db)?;
+        let precheck_usable = precheck.as_ref().is_some_and(|u| u.active && !u.locked);
+        let checked_hash = if precheck_usable {
+            precheck
+                .as_ref()
+                .expect("usable user")
+                .password_hash
+                .clone()
         } else {
             DUMMY_HASH.to_owned()
         };
+        let hash_for_verify = checked_hash.clone();
         let verified = tokio::task::spawn_blocking(move || {
             let _permit = permit; // Remains held even if the HTTP future is cancelled.
-            verify_password(&hash, &password)
+            verify_password(&hash_for_verify, &password)
         })
         .await
         .map_err(|_| AuthError::Unavailable)??;
-        if !usable || !verified {
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        let user = sqlx::query_as::<_, User>("SELECT id,password_hash,active,COALESCE(locked_until>now(),false) AS locked,(CASE WHEN locked_until<=now() THEN 0 ELSE failed_attempts END)::smallint AS attempts FROM news.admin_users WHERE id=$1 FOR UPDATE")
+            .bind(username)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+        let usable = user.as_ref().is_some_and(|u| u.active && !u.locked);
+        let hash_unchanged = user
+            .as_ref()
+            .is_some_and(|u| precheck_usable && u.password_hash == checked_hash);
+        if !usable || !verified || !hash_unchanged {
             if let Some(user) = &user
                 && user.active
                 && !user.locked
             {
                 let attempts = user.attempts + 1;
                 sqlx::query("UPDATE news.admin_users SET failed_attempts=$2,locked_until=CASE WHEN $2>=5 THEN now()+interval '10 minutes' ELSE NULL END WHERE id=$1")
-                        .bind(&user.id).bind(attempts).execute(&mut *tx).await.map_err(db)?;
+                    .bind(&user.id)
+                    .bind(attempts)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db)?;
             }
             audit(
                 &mut tx,
@@ -318,6 +339,29 @@ impl AuthService {
             return Err(error);
         }
         Ok(())
+    }
+    /// Live database revalidation of session activity and current role (never cached).
+    pub async fn reauthorise(
+        &self,
+        session: &Session,
+        permission: Permission,
+    ) -> Result<Principal, AuthError> {
+        if !persistence::schema_available(&self.pool).await {
+            return Err(AuthError::Unavailable);
+        }
+        let mut tx = self.pool.begin().await.map_err(db)?;
+        match live_principal(&mut tx, session, permission).await {
+            Ok(principal) => {
+                tx.commit().await.map_err(db)?;
+                Ok(principal)
+            }
+            Err(AppError::Forbidden) => {
+                let _ = tx.rollback().await;
+                let _ = record_service_denial(&self.pool, session).await;
+                Err(AuthError::Forbidden)
+            }
+            Err(_) => Err(AuthError::Unavailable),
+        }
     }
     pub async fn record_denial(&self, session: &Session) -> Result<(), AuthError> {
         let mut tx = self.pool.begin().await.map_err(db)?;

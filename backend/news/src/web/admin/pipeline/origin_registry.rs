@@ -353,7 +353,7 @@ async fn submit(
     let Some(auth) = &state.auth else {
         return error(&state, AppError::Unavailable);
     };
-    if let Err(e) = auth.authorise(&session, Permission::Publish).await {
+    if let Err(e) = auth.reauthorise(&session, Permission::Publish).await {
         return super::super::failure(&state, e);
     }
     let result = match id {

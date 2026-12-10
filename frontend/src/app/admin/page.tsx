@@ -51,7 +51,7 @@ export default async function Admin() {
           <tbody>
             {stories.map((st) => (
               <tr key={st.id}>
-                <td><a href={`/story/${st.id}`}>{st.title}</a></td>
+                <td><a href={`/story/${encodeURIComponent(st.id)}`}>{st.title}</a></td>
                 <td>{st.synthesized
                   ? <span className="stat full">Synthèse enregistrée</span>
                   : <span className="stat sum">Résumé enregistré</span>}</td>

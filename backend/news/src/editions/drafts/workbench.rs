@@ -188,7 +188,7 @@ impl Drafts {
                 prepared_story_version: Some(e.expected_story_version),
             })
             .collect();
-        let mut preview = self.preview(&mut tx, &prepared).await?;
+        let mut preview = self.preview(&mut tx, &prepared, true, MAX_STORIES).await?;
         let ids: Vec<_> = entries.iter().map(|e| &e.story_id).collect();
         let stories: Vec<Story> = sqlx::query_as(
             "SELECT id,state,published_revision_id,lock_version FROM news.stories WHERE id=ANY($1)",

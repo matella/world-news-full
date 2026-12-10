@@ -583,10 +583,10 @@ async fn article(
             let can_extract = configured.spec.enabled
                 && configured.spec.validate().is_ok()
                 && configured.spec.effective_storage() != StoragePolicy::MetadataOnly
-                && url::Url::parse(&r.original_url)
-                    .ok()
-                    .zip(url::Url::parse(&configured.spec.homepage_url).ok())
-                    .is_some_and(|(a, b)| a.host_str() == b.host_str());
+                && crate::intake::manual::allowed_article_url(
+                    &r.original_url,
+                    &configured.spec.homepage_url,
+                );
 
             let intake = IntakeService::new(pool(&state)?, &state.config.public_url)
                 .map_err(|_| AppError::Unavailable)?;
@@ -1135,6 +1135,11 @@ async fn classify_draft(
     let result = async {
         let RawForm(bytes) =
             input.map_err(|_| AppError::Validation("Invalid classification form."))?;
+        if !super::editor::strict_encoding(&bytes) {
+            return Err(AppError::Validation(
+                "Invalid classification form encoding.",
+            ));
+        }
         let mut fields = std::collections::BTreeMap::new();
         for (key, value) in url::form_urlencoded::parse(&bytes) {
             if fields
@@ -1500,10 +1505,24 @@ async fn confirm_source(
         if input.confirmed.as_deref() != Some("yes") {
             return Err(AppError::Validation("Text removal requires confirmation."));
         }
-        let spec: SourceSpec = serde_json::from_str(&input.payload)
+        let mut spec: SourceSpec = serde_json::from_str(&input.payload)
             .map_err(|_| AppError::Validation("Invalid source specification."))?;
+        let registry = Registry::new(pool(&state)?);
+        let before = registry.source(&session, &id).await?;
+        if before.version != input.version {
+            return Err(AppError::Conflict);
+        }
+        spec.origin_ids = before.spec.origin_ids.clone();
+        spec.validate()?;
+        if before.spec.effective_storage() == StoragePolicy::MetadataOnly
+            || spec.effective_storage() != StoragePolicy::MetadataOnly
+        {
+            return Err(AppError::Validation(
+                "Confirmation only applies to transitions removing stored source text.",
+            ));
+        }
 
-        Registry::new(pool(&state)?)
+        registry
             .save_source(&session, &id, Some(input.version), spec)
             .await?;
 
@@ -1788,10 +1807,14 @@ async fn draft(
             },
         };
 
-        IntakeService::new(pool(&state)?, &state.config.public_url)
-            .map_err(|_| AppError::Unavailable)?
-            .manual(&session, &id, input.version, &input.notes, Some(original))
-            .await?;
+        IntakeService::with_policy(
+            pool(&state)?,
+            &state.config.public_url,
+            std::sync::Arc::new(state.config.editorial.clone()),
+        )
+        .map_err(|_| AppError::Unavailable)?
+        .manual(&session, &id, input.version, &input.notes, Some(original))
+        .await?;
 
         Ok(route("drafts", &story))
     }

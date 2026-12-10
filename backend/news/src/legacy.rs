@@ -469,7 +469,7 @@ fn parse_row(
         }
         sources.push(LegacySource {
             name: name.into(),
-            url: link.into(),
+            url: parsed.as_str().into(),
             homepage: parsed.origin().ascii_serialization(),
             source_id: format!("legacy-source-{}", text_hash(host)),
             article_id: format!("legacy-article-{key}"),

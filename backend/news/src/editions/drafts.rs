@@ -129,7 +129,7 @@ impl Drafts {
                 "Edition timezone differs from configured publication identity.",
             ));
         }
-        let before = load_entries(&mut tx, id).await?;
+        let before = load_entries(&mut tx, id, MAX_STORIES).await?;
         let ids: Vec<_> = identities.into_iter().collect();
         let stories:Vec<Story>=sqlx::query_as("SELECT id,state,published_revision_id,lock_version FROM news.stories WHERE id=ANY($1) ORDER BY id FOR SHARE")
             .bind(&ids).fetch_all(&mut *tx).await.map_err(|e|AppError::database("edition_selection_locks",e))?;
@@ -158,7 +158,7 @@ impl Drafts {
             })
             .collect();
         // Check content/section/byte bounds before deleting any previous selection.
-        self.preview(&mut tx, &next).await?;
+        self.preview(&mut tx, &next, true, MAX_STORIES).await?;
         let previous = serde_json::json!({"head":head,"entries":before});
         sqlx::query("DELETE FROM news.edition_entries WHERE edition_id=$1")
             .bind(id)
@@ -195,11 +195,125 @@ impl Drafts {
             .map_err(|e| AppError::database("edition_save_commit", e))?;
         Ok(head)
     }
+    /// Publisher-only transactional snapshot publication. Locks edition and every
+    /// member story in stable order, rechecks current publications/fences/policy,
+    /// requires explicit confirmation when composition warnings are present, and
+    /// freezes the edition immutably.
+    pub async fn publish(
+        &self,
+        session: &Session,
+        id: &str,
+        expected: i64,
+        reason: &str,
+        confirm_warnings: bool,
+    ) -> Result<Head, AppError> {
+        reason_check(reason)?;
+        if expected < 0 {
+            return Err(AppError::Validation("Invalid edition version."));
+        }
+        let (mut tx, actor) =
+            auth::begin_authorised(&self.pool, session, Permission::Publish).await?;
+        sqlx::query("SET LOCAL lock_timeout='1s'")
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| AppError::database("edition_publish_timeout", e))?;
+        let mut head = load_head(&mut tx, id, true).await?;
+        if head.state != "draft" || head.lock_version != expected {
+            return Err(AppError::Conflict);
+        }
+        if head.publication_timezone != self.policy.publication_timezone {
+            return Err(AppError::Validation(
+                "Edition timezone differs from configured publication identity.",
+            ));
+        }
+        let entries = load_entries(&mut tx, id, MAX_STORIES).await?;
+        if entries.is_empty() {
+            return Err(AppError::Validation(
+                "Une édition vide ne peut pas être publiée.",
+            ));
+        }
+        let mut story_ids = BTreeSet::new();
+        let mut revision_ids = BTreeSet::new();
+        if entries.iter().any(|e| {
+            !valid_id(&e.story_id)
+                || !valid_id(&e.revision_id)
+                || !story_ids.insert(e.story_id.as_str())
+                || !revision_ids.insert(e.revision_id.as_str())
+        }) {
+            return Err(AppError::Validation(
+                "Sélection d’édition invalide ou en double.",
+            ));
+        }
+        if entries.iter().filter(|e| e.is_lead).count() != 1 {
+            return Err(AppError::Validation(
+                "La publication exige exactement un article principal explicite.",
+            ));
+        }
+        let ids: Vec<_> = story_ids.into_iter().collect();
+        let stories: Vec<Story> = sqlx::query_as(
+            "SELECT id,state,published_revision_id,lock_version FROM news.stories WHERE id=ANY($1) ORDER BY id FOR SHARE",
+        )
+        .bind(&ids)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| AppError::database("edition_publish_locks", e))?;
+        for entry in &entries {
+            let story = stories
+                .iter()
+                .find(|s| s.id == entry.story_id)
+                .ok_or(AppError::Conflict)?;
+            if story.state != "published"
+                || story.published_revision_id.as_deref() != Some(&entry.revision_id)
+                || entry.prepared_story_version != Some(story.lock_version)
+            {
+                return Err(AppError::Conflict);
+            }
+        }
+        let preview = self.preview(&mut tx, &entries, true, MAX_STORIES).await?;
+        if !preview.warnings.is_empty() && !confirm_warnings {
+            return Err(AppError::Validation(
+                "Confirmez explicitement la publication malgré les avertissements de composition.",
+            ));
+        }
+        let previous = serde_json::json!({"head": head, "entries": entries});
+        head.lock_version = head
+            .lock_version
+            .checked_add(1)
+            .ok_or(AppError::InvalidData)?;
+        head.state = "published".into();
+        sqlx::query(
+            "UPDATE news.editions SET state='published',published_at=now(),lock_version=$2 WHERE id=$1",
+        )
+        .bind(id)
+        .bind(head.lock_version)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| AppError::database("edition_publish", e))?;
+        audit(
+            &mut tx,
+            &head,
+            actor.id(),
+            "published",
+            reason,
+            Some(previous),
+            &entries,
+        )
+        .await?;
+        tx.commit()
+            .await
+            .map_err(|e| AppError::database("edition_publish_commit", e))?;
+        Ok(head)
+    }
     pub async fn get(&self, session: &Session, id: &str) -> Result<Draft, AppError> {
         let (mut tx, _) = auth::begin_authorised(&self.pool, session, Permission::Edit).await?;
         let head = load_head(&mut tx, id, false).await?;
-        let entries = load_entries(&mut tx, id).await?;
-        let mut preview = self.preview(&mut tx, &entries).await?;
+        let max_entries = if head.state == "published" {
+            200
+        } else {
+            MAX_STORIES
+        };
+        let entries = load_entries(&mut tx, id, max_entries).await?;
+        let mut preview = self.preview(&mut tx, &entries, false, max_entries).await?;
         let ids: Vec<_> = entries.iter().map(|e| &e.story_id).collect();
         let current: Vec<Story> = sqlx::query_as(
             "SELECT id,state,published_revision_id,lock_version FROM news.stories WHERE id=ANY($1)",
@@ -250,7 +364,13 @@ impl Drafts {
             .map_err(|e| AppError::database("edition_history_commit", e))?;
         Ok(actions)
     }
-    async fn preview(&self, tx: &mut Tx, entries: &[Entry]) -> Result<Preview, AppError> {
+    async fn preview(
+        &self,
+        tx: &mut Tx,
+        entries: &[Entry],
+        strict_sections: bool,
+        max_entries: usize,
+    ) -> Result<Preview, AppError> {
         let ids: Vec<_> = entries.iter().map(|e| &e.revision_id).collect();
         let bytes:i64=sqlx::query_scalar("SELECT COALESCE(sum(octet_length(body::text)),0)::bigint FROM news.story_revisions WHERE id=ANY($1)")
             .bind(&ids).fetch_one(&mut **tx).await.map_err(|e|AppError::database("edition_preview_bound",e))?;
@@ -297,7 +417,18 @@ impl Drafts {
             .iter()
             .find(|e| e.is_lead)
             .map(|e| e.story_id.as_str());
-        Preview::new(&selected, lead, &self.policy, &self.taxonomy, at)
+        if strict_sections {
+            Preview::new(&selected, lead, &self.policy, &self.taxonomy, at)
+        } else {
+            Preview::observe(
+                &selected,
+                lead,
+                &self.policy,
+                &self.taxonomy,
+                at,
+                max_entries,
+            )
+        }
     }
 }
 fn reason_check(reason: &str) -> Result<(), AppError> {
@@ -331,10 +462,10 @@ async fn load_head(tx: &mut Tx, id: &str, write: bool) -> Result<Head, AppError>
     }
     Ok(head)
 }
-async fn load_entries(tx: &mut Tx, id: &str) -> Result<Vec<Entry>, AppError> {
-    let entries:Vec<Entry>=sqlx::query_as("SELECT story_id,revision_id,section,position,is_lead,prepared_story_version FROM news.edition_entries WHERE edition_id=$1 ORDER BY position LIMIT 101")
-        .bind(id).fetch_all(&mut **tx).await.map_err(|e|AppError::database("edition_entries_private",e))?;
-    if entries.len() > MAX_STORIES {
+async fn load_entries(tx: &mut Tx, id: &str, max_entries: usize) -> Result<Vec<Entry>, AppError> {
+    let entries:Vec<Entry>=sqlx::query_as("SELECT story_id,revision_id,section,position,is_lead,prepared_story_version FROM news.edition_entries WHERE edition_id=$1 ORDER BY position LIMIT $2")
+        .bind(id).bind(max_entries as i64 + 1).fetch_all(&mut **tx).await.map_err(|e|AppError::database("edition_entries_private",e))?;
+    if entries.len() > max_entries {
         return Err(AppError::Validation(
             "Edition exceeds the private workbench bound.",
         ));

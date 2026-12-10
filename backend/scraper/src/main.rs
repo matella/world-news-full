@@ -5,6 +5,9 @@ use tracing::info;
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    if std::env::args().any(|arg| arg == "--healthcheck") {
+        return Ok(());
+    }
     tracing_subscriber::fmt::init();
     info!("Scraper service starting (mock mode)...");
 
