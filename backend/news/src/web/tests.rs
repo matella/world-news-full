@@ -319,3 +319,52 @@ async fn admin_robots_body_limit_and_allow_headers_are_accurate() {
     assert_eq!(body_limit(&Method::GET, "/admin/editor", true), MAX_BODY);
     assert_eq!(body_limit(&Method::POST, "/admin/editor", false), MAX_BODY);
 }
+
+#[tokio::test]
+async fn admin_method_not_allowed_allow_headers_match_registered_routes() {
+    let app = app().await;
+    let cases = [
+        ("GET", "/admin/jobs/1/replay", "POST"),
+        ("GET", "/admin/jobs/1/cancel", "POST"),
+        ("POST", "/admin/jobs/1/retry", "GET, HEAD"),
+        ("GET", "/admin/batches/1/enqueue", "POST"),
+        ("GET", "/admin/extractions/1/cancel", "POST"),
+        ("POST", "/admin/extractions/1/retry", "GET, HEAD"),
+        ("GET", "/admin/feeds/1/pause", "POST"),
+        ("GET", "/admin/feeds/1/resume", "POST"),
+        ("GET", "/admin/feeds/1/disable", "POST"),
+        ("POST", "/admin/feeds/1/retry", "GET, HEAD"),
+        ("PUT", "/admin/articles", "GET, HEAD, POST"),
+        ("PUT", "/admin/editor/origins/1", "GET, HEAD, POST"),
+        ("POST", "/admin/editor/story/1/workflow", "GET, HEAD"),
+        ("POST", "/admin/editor/threads/1", "GET, HEAD"),
+        ("GET", "/admin/editor/threads/1/edit", "POST"),
+        ("GET", "/admin/editor/threads/1/member", "POST"),
+        ("GET", "/admin/editor/threads/1/remove", "POST"),
+        ("GET", "/admin/editor/threads/1/split", "POST"),
+        ("GET", "/admin/editor/threads/1/merge-preview", "POST"),
+        ("GET", "/admin/editor/threads/1/merge", "POST"),
+        ("POST", "/admin/editor/threads/1/members", "GET, HEAD"),
+        ("POST", "/admin/editor/threads/1/merge-prepare", "GET, HEAD"),
+        ("PUT", "/admin/editor/thread-actions/1", "GET, HEAD, POST"),
+        ("POST", "/admin/editor/thread-actions/1/undo", "GET, HEAD"),
+    ];
+    for (method, path, expected_allow) in cases {
+        let response = request(app.clone(), method, path, Body::empty()).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::METHOD_NOT_ALLOWED,
+            "{method} {path}"
+        );
+        assert_eq!(
+            response.headers()["allow"],
+            expected_allow,
+            "{method} {path}"
+        );
+        assert_eq!(
+            response.headers()["x-robots-tag"],
+            "noindex",
+            "{method} {path}"
+        );
+    }
+}

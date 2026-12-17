@@ -667,29 +667,34 @@ fn admin_allow(path: &str) -> Option<&'static str> {
     }
     let parts: Vec<&str> = path.split('/').collect();
     match parts.as_slice() {
-        ["", "admin", "sources" | "feeds" | "editions", _]
-        | ["", "admin", "editor", "story" | "origins" | "threads", _]
-        | ["", "admin", "editor", "story", _, "sources"]
-        | ["", "admin", "editor", "source", _, "origins"] => Some("GET, HEAD, POST"),
-        ["", "admin", "sources", _, "confirm" | "disable"]
+        ["", "admin", "sources" | "feeds" | "editions", id]
         | [
             "",
             "admin",
-            "feeds",
-            _,
-            "pause" | "resume" | "retry" | "recover" | "disable",
+            "editor",
+            "story" | "origins" | "thread-actions",
+            id,
         ]
-        | ["", "admin", "articles", _, "notes" | "draft" | "extract"]
-        | ["", "admin", "jobs", _, "retry"]
-        | ["", "admin", "extractions", _, "retry" | "cancel"]
-        | ["", "admin", "drafts", _, "classification" | "length"]
-        | ["", "admin", "editions", _, "publish"]
+        | ["", "admin", "editor", "story", id, "sources"]
+        | ["", "admin", "editor", "source", id, "origins"]
+            if !id.is_empty() =>
+        {
+            Some("GET, HEAD, POST")
+        }
+        ["", "admin", "sources", id, "confirm" | "disable"]
+        | ["", "admin", "feeds", id, "pause" | "resume" | "disable"]
+        | ["", "admin", "articles", id, "notes" | "draft" | "extract"]
+        | ["", "admin", "jobs", id, "replay" | "cancel"]
+        | ["", "admin", "extractions", id, "cancel"]
+        | ["", "admin", "batches", id, "enqueue"]
+        | ["", "admin", "drafts", id, "classification" | "length"]
+        | ["", "admin", "editions", id, "publish"]
         | [
             "",
             "admin",
             "editor",
             "story",
-            _,
+            id,
             "submit" | "review" | "publish" | "withdraw",
         ]
         | [
@@ -697,10 +702,9 @@ fn admin_allow(path: &str) -> Option<&'static str> {
             "admin",
             "editor",
             "threads",
-            _,
-            "members" | "remove" | "split" | "merge" | "merge-prepare",
-        ]
-        | ["", "admin", "editor", "thread-actions", _, "undo"] => Some("POST"),
+            id,
+            "edit" | "member" | "remove" | "split" | "merge-preview" | "merge",
+        ] if !id.is_empty() => Some("POST"),
         _ => None,
     }
 }
