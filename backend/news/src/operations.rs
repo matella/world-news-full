@@ -142,7 +142,7 @@ impl Operations {
                   AND f.last_success_at IS NOT NULL \
                   AND f.last_success_at < clock_timestamp() - make_interval(secs => f.poll_seconds * 2)) AS stale_feeds, \
                ((SELECT count(*) FROM news.normalization_jobs WHERE state='failed' AND updated_at >= now() - interval '24 hours') \
-                + (SELECT count(*) FROM news.extraction_jobs WHERE state='failed' AND updated_at >= now() - interval '24 hours')) AS failed_24h, \
+                + (SELECT count(*) FROM news.extraction_jobs WHERE state='failed' AND GREATEST(created_at, available_at) >= now() - interval '24 hours')) AS failed_24h, \
                (SELECT CASE WHEN MAX(last_success_at) IS NULL THEN NULL \
                             ELSE GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - MAX(last_success_at)))))::bigint END \
                 FROM news.feeds) AS last_success_age",
