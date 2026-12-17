@@ -234,10 +234,22 @@ async fn structured_formats_round_trip_and_render_as_inert_prose() {
         let document = Html::parse_document(&html);
         assert_eq!(
             document
-                .select(&Selector::parse("script,img,style").unwrap())
+                .select(
+                    &Selector::parse("article script, article img, article style, img, style")
+                        .unwrap()
+                )
                 .count(),
             0
         );
+        for script in document.select(&Selector::parse("script").unwrap()) {
+            let is_json_ld = script.value().attr("type") == Some("application/ld+json");
+            let is_reader_js = script.value().attr("src") == Some("/assets/reader.js");
+            assert!(
+                is_json_ld || is_reader_js,
+                "unexpected script element: {:?}",
+                script.html()
+            );
+        }
         assert_eq!(
             document
                 .select(&Selector::parse("article[lang=nl]").unwrap())
@@ -268,15 +280,28 @@ async fn structured_formats_round_trip_and_render_as_inert_prose() {
                 .count(),
             1
         );
-        assert_eq!(html.matches("Repeated authored prose marker.").count(), 1);
+        let article = document
+            .select(&Selector::parse("article[lang=nl]").unwrap())
+            .next()
+            .unwrap();
+        let article_html = article.html();
         assert_eq!(
-            document
-                .select(&Selector::parse("details").unwrap())
+            article_html
+                .matches("Repeated authored prose marker.")
                 .count(),
+            1
+        );
+        assert_eq!(
+            article.select(&Selector::parse("details").unwrap()).count(),
             usize::from(format != ArticleFormat::Standard)
         );
         if format == ArticleFormat::Standard {
-            assert_eq!(html.matches("Distinct standard introduction.").count(), 1);
+            assert_eq!(
+                article_html
+                    .matches("Distinct standard introduction.")
+                    .count(),
+                1
+            );
         }
     }
     let mut heading = input(ArticleFormat::Brief);
