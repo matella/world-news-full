@@ -247,7 +247,7 @@ def main():
                 else:
                     raise RuntimeError("Migrated-schema readiness did not succeed with reader role")
                 if (ROOT/"backend/news/tests/http.rs").is_file():
-                    for path,expected in [("/",200),("/archive",200),("/story/b",404),("/edition/2026-02-30",400),("/story/new-draft",503),("/recherche?q=synthetic-sensitive-query",501)]:
+                    for path,expected in [("/",200),("/archive",200),("/story/b",404),("/edition/2026-02-30",400),("/story/new-draft",503),("/recherche?q=synthetic-sensitive-query",200)]:
                         try:
                             response=opener.open(f"http://127.0.0.1:{web_port}"+path,timeout=12)
                         except HTTPError as error:
