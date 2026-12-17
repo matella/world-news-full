@@ -408,3 +408,13 @@ Implemented `src/syndication.rs`, `static/reader.js`, print/a11y updates in `sta
   `/sitemap/stories/{p}.xml`), `/robots.txt`, and accurate kind-aware JSON-LD excluding drafts/withdrawn.
 - Print layouts (#43): native `@layer print` supporting A4 and Letter (`?print=a4|letter` and
   print buttons), printing full source URLs and notices while hiding interactive chrome.
+
+## Structured telemetry, truthful health checks (#44) and performance benchmarks (#45)
+
+Implemented `src/telemetry.rs`, CLI probes (`--healthcheck`, `--healthcheck-worker`),
+protected `/admin/status` and `/admin/metrics` (bounded-cardinality Prometheus exposition),
+truthful `/health/ready` DB vs schema separation, content-hashed weak `ETag` / `304 Not Modified`
+on public `200 OK` routes with immediate correction/withdrawal invalidation, and
+`scripts/benchmark_rust.py`. Recorded real synthetic-corpus latency, concurrency (`175.8 req/s`
+at 16 workers), ETag invalidation, probe, and `EXPLAIN ANALYZE` results in
+`docs/operations/telemetry.md`, `docs/operations/performance.md`, and `docs/evidence/performance.md`.
