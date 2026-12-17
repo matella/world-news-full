@@ -457,10 +457,11 @@ pub fn article_json_ld(
             "name": masthead
         }
     });
-    // Prevent `</script>` breakout in HTML script data blocks.
+    // Escape HTML-significant characters as JSON Unicode escapes to prevent HTML/script breakout.
     doc.to_string()
-        .replace("</", "<\\/")
-        .replace("<!--", "<\\!--")
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
 }
 
 #[cfg(test)]
@@ -527,7 +528,7 @@ mod tests {
             "Desc",
         );
         assert!(ld.contains("\"@type\":\"Article\""));
-        assert!(!ld.contains("</script>"));
-        assert!(ld.contains("<\\/script>"));
+        assert!(!ld.contains('<') && !ld.contains('>'));
+        assert!(ld.contains("\\u003c/script\\u003e"));
     }
 }
