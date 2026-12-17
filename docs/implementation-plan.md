@@ -390,3 +390,21 @@ Migration 22 (`22_indexed_multilingual_search.sql`):
   thread heads, 301 merged-alias redirects, batched edition/correction lookups distinguishing
   new developments, corrected developments, and unchanged republications, bounded pagination,
   and honest unknown-date display for historical/imported items.
+
+## Accessibility, local preferences, syndication feeds and print layouts (#40–#43)
+
+Implemented `src/syndication.rs`, `static/reader.js`, print/a11y updates in `static/reader.css`,
+`templates/page.html`, and `src/web.rs`, documented in `docs/accessibility.md`,
+`docs/reading-preferences.md`, `docs/syndication.md`, and `docs/print-layout.md`:
+- Accessibility & French localisation (#40): WCAG 2.2 AA target controls, semantic landmarks,
+  per-content `lang` tags, French dates/notices, keyboard/focus-visible/zoom/reduced-motion/
+  forced-colors support, non-color status badges, and honest empty/404/410/503 states.
+- Local reading preferences, bookmarks and resume (#41): progressive-enhancement `reader.js`
+  under `script-src 'self'` (zero JS on admin), device-local `localStorage` only (zero network/
+  tracking/accounts), revision-aware resume notices, withdrawn-story cleanup, and schema-validated
+  JSON export/import.
+- Syndication & discovery (#42): RSS 2.0 (`/feed.xml`), Atom 1.0 (`/atom.xml`) with configurable
+  `NEWS_FEED_CONTENT_MODE`, bounded paginated sitemaps (`/sitemap.xml`, `/sitemap/editions/{p}.xml`,
+  `/sitemap/stories/{p}.xml`), `/robots.txt`, and accurate kind-aware JSON-LD excluding drafts/withdrawn.
+- Print layouts (#43): native `@layer print` supporting A4 and Letter (`?print=a4|letter` and
+  print buttons), printing full source URLs and notices while hiding interactive chrome.

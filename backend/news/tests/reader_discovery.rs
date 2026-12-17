@@ -232,4 +232,60 @@ async fn archive_indexed_multilingual_search_and_story_timelines() {
     assert!(thread_html.contains("Date de développement inconnue"));
     assert!(thread_html.contains("/edition/2026-03-29"));
     assert!(thread_html.contains("/edition/2025-12-31"));
+
+    // 4. Syndication feeds, sitemaps, robots.txt, JSON-LD, reader.js and print sizing (#40-#43):
+    let (st, hdrs, rss) = get(&app, "/feed.xml").await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs[header::CONTENT_TYPE],
+        "application/rss+xml; charset=utf-8"
+    );
+    assert!(rss.contains("&lt;script&gt;x&lt;/script&gt;"));
+    assert!(!rss.contains("<script>"));
+    assert!(!rss.contains("SECRET-DRAFT-NEVER-VISIBLE"));
+    assert!(rss.contains("Revue Astronomie"));
+
+    let (st, hdrs, atom) = get(&app, "/atom.xml").await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs[header::CONTENT_TYPE],
+        "application/atom+xml; charset=utf-8"
+    );
+    assert!(atom.contains("<feed xmlns=\"http://www.w3.org/2005/Atom\""));
+    assert!(!atom.contains("SECRET-DRAFT-NEVER-VISIBLE"));
+
+    let (st, _, sm_idx) = get(&app, "/sitemap.xml").await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(sm_idx.contains("https://news.invalid/sitemap/editions/1.xml"));
+    assert!(sm_idx.contains("https://news.invalid/sitemap/stories/1.xml"));
+
+    let (st, _, sm_ed) = get(&app, "/sitemap/editions/1.xml").await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(sm_ed.contains("https://news.invalid/edition/2026-03-29"));
+
+    let (st, _, sm_st) = get(&app, "/sitemap/stories/1.xml").await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(sm_st.contains("https://news.invalid/story/st-fr-sci"));
+    assert!(!sm_st.contains("st-private"));
+
+    let (st, _, robots) = get(&app, "/robots.txt").await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(robots.contains("Disallow: /admin"));
+    assert!(robots.contains("Disallow: /recherche"));
+    assert!(robots.contains("Sitemap: https://news.invalid/sitemap.xml"));
+
+    // Story page emits accurate JSON-LD (AnalysisNewsArticle for analysis) and respects ?print=letter.
+    let (st, _, story_html) = get(&app, "/story/st-es-world?print=letter").await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(story_html.contains("data-print-size=\"letter\""));
+    assert!(story_html.contains("\"@type\":\"AnalysisNewsArticle\""));
+    assert!(story_html.contains("/assets/reader.js"));
+
+    let (st, hdrs, js) = get(&app, "/assets/reader.js").await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs[header::CONTENT_TYPE],
+        "application/javascript; charset=utf-8"
+    );
+    assert!(js.contains("worldnews.reader.v1"));
 }
