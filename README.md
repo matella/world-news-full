@@ -1,82 +1,60 @@
-# World News — Local Skeleton (Anonymous Mode)
+# World News
 
-> Migration in progress: the implemented site is Next.js reading Postgres,
-> populated by an external publisher. The Rust services below are independent
-> mocks, and current Compose starts only Postgres + frontend. See the
-> [actual architecture](docs/architecture/current-state.md),
-> [Rust decision](docs/architecture/0001-rust-publishing.md),
-> [editorial policy](docs/editorial-policy.md), and
-> [execution record](docs/implementation-plan.md).
-> Coding agents must read [AGENTS.md](AGENTS.md) and
-> [project rules](gads/PROJECT.md). [GADS adoption](docs/gads-adoption.md)
-> is pinned and checked independently of application tests.
-> The transitional safety changes require explicit database configuration and
-> disable unconfigured admin access. Read the
-> [configuration/storage runbook](docs/operations/transitional-safety.md)
-> before running Compose or considering an existing-host upgrade.
-> The [Rust application foundation](backend/news/README.md) now runs separately
-> on port 3001. It is not yet a replacement publishing/reader application.
-> Reader console links and publisher status estimates are removed in the staged
-> [Jarvis decoupling](docs/jarvis-handoff.md). This does not stop a live writer;
-> complete edition publishing and release acceptance remain required.
+Authoritative Rust newspaper publishing and reading platform (**Axum + SQLx/PostgreSQL 18 + Askama**), operating independently with **zero Node.js, zero Jarvis, and zero required AI provider**.
 
-This repository contains a local development skeleton for the World News project.
-It runs entirely locally and anonymously (no authentication) and is intended for
-development and environment verification.
+> **Release boundary:** Source cutover preparation (`#49`) is complete in this repository. Live deployment, database migration, external writer retirement, and traffic switching remain explicitly held behind manual operator authorization (`.github/workflows/release-guard.yml`, [docs/operations/cutover-checklist.md](docs/operations/cutover-checklist.md)).
 
-## Structure
+## Architecture & governance
 
-- `backend/` — Rust workspace with three services: `api-gateway`, `scraper`, `ai-service`
-- `frontend/` — Next.js + TypeScript + Tailwind minimal app that queries the GraphQL API
-- `docker/` — Docker Compose and Dockerfiles for local runs
+- **Application:** `backend/news/` (`world-news` crate) — public broadsheet reader, archive, indexed multilingual search, developing-story timelines, RSS/Atom/sitemaps, print layouts, protected editorial workbench, edition composer, revision-aware translations, optional disabled-by-default AI drafting adapter, and explicit bounded intake worker.
+- **Configuration & policy:** `config/editorial.json` (manual publication, `ai_drafting_enabled: false`) and `config/taxonomy.json` (shared topics, geography, and sections).
+- **Deployment:** `docker/Dockerfile.world-news` and `docker/docker-compose.yml` (PostgreSQL 18 persistent named volume + non-root Rust binary + opt-in `--profile worker`).
+- **Governance & ADRs:** Coding agents must read [AGENTS.md](AGENTS.md) and [gads/PROJECT.md](gads/PROJECT.md). Architectural decisions live in `docs/architecture/` (`0001`–`0034`); implementation and verification records live in [docs/implementation-plan.md](docs/implementation-plan.md) and `docs/evidence/`.
 
-## Quick start (recommended)
+## Quick start (local, no Node / Jarvis / AI required)
 
-Requirements: Docker & Docker Compose (v2), Node.js and Rust toolchain for local runs.
-
-### Using Docker Compose (builds dev containers)
+Requirements: pinned Rust toolchain (`rust-toolchain.toml`, Rust 1.91) and PostgreSQL 18 (or Docker for isolated disposable tests).
 
 ```bash
-cd docker
-docker compose up --build
+# 1. Verify formatting, strict lints, unit tests, and build
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo build --workspace --locked
+
+# 2. Validate configuration (requires explicit DATABASE_URL)
+DATABASE_URL="postgres://worldnews:...@127.0.0.1:5433/worldnews" \
+  cargo run -p world-news --locked -- --check-config
+
+# 3. Apply owned migrations (against an authorised disposable/staging DB)
+DATABASE_URL="postgres://worldnews:...@127.0.0.1:5433/worldnews" \
+  cargo run -p world-news --locked -- --migrate
+
+# 4. Run the web application (default bind 127.0.0.1:3001)
+DATABASE_URL="postgres://reader:...@127.0.0.1:5433/worldnews" \
+  cargo run -p world-news --locked
 ```
 
-This will start:
-
-- Postgres (for later use)
-- API Gateway on port 8000
-- AI service on port 9000
-- Scraper (runs mock loop)
-- Frontend dev server on port 3000
-
-### Running frontend locally (recommended for fast iteration)
+## Verification suites
 
 ```bash
-cd frontend
-npm install
-npm run dev
+python3 scripts/check_foundation.py
+python3 scripts/check_secrets.py
+python3 scripts/check_deployment_policy.py
+python3 scripts/test_rust_runtime.py
+python3 scripts/test_database.py
+python3 scripts/test_persistence.py
+python3 scripts/drill_recovery.py
+python3 scripts/benchmark_rust.py
 ```
 
-### Running Rust services locally
+## Operations & cutover documentation
 
-Each backend service is a standalone Cargo project:
-
-```bash
-# api-gateway
-cd backend/api-gateway
-cargo run
-
-# scraper
-cd backend/scraper
-cargo run
-
-# ai-service
-cd backend/ai-service
-cargo run
-```
-
-## Notes
-
-- All services are minimal skeletons with mock behavior suitable to validate your environment.
-- The frontend includes a small test page that calls `POST http://localhost:8000/graphql` with `{ hello }` query.
-- Read individual READMEs in each service for more details and developer prompts.
+- [Canonical deployment guide](docs/operations/deployment.md)
+- [Backup, restore & cutover runbook](docs/operations/backup-restore.md)
+- [Schema upgrade & rollback runbook](docs/operations/upgrade-rollback.md)
+- [Jarvis writer handoff](docs/jarvis-handoff.md)
+- [Cutover checklist & backlog disposition](docs/operations/cutover-checklist.md)
+- [Telemetry & health checks](docs/operations/telemetry.md)
+- [Performance guide & evidence](docs/evidence/performance.md)
+- [Release readiness & QA evidence](docs/evidence/release-readiness.md)

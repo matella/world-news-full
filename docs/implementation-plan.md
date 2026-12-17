@@ -442,3 +442,18 @@ Fixed a real SQL column bug discovered by this suite in `Operations::pipeline_me
 the GADS-aligned QA, license/secret scan, coverage limitations, and rollback references in
 `docs/evidence/release-readiness.md`. Completes `#23`'s remaining independent edition acceptance
 and `#48`; live cutover remains explicitly held.
+
+## Authoritative Rust cutover preparation and legacy retirement (#49)
+
+After recording parity and release-readiness evidence (`docs/evidence/release-readiness.md`),
+retired the transitional Next.js application (`frontend/`), obsolete mock Rust crates
+(`backend/api-gateway`, `backend/scraper`, `backend/ai-service`), legacy Dockerfiles
+(`docker/Dockerfiles/`), legacy deployment/frontend scripts (`scripts/deploy.sh`,
+`scripts/install-runner.sh`, `scripts/test_frontend.py`, `scripts/README-deploy*.md`), and
+obsolete Kubernetes manifests (`k8s/*.yaml`, `k8s/notes.md`). Promoted
+`docker/docker-compose.rust.yml` to canonical `docker/docker-compose.yml`, narrowed `Cargo.toml`
+to `["backend/news"]`, updated `.github/workflows/checks.yml` (retaining exact
+`release-guard.yml`), `scripts/check_foundation.py`, `README.md`, `gads/PROJECT.md`, and
+`docs/operations/deployment.md`, and added `docs/operations/cutover-checklist.md` with exact
+release/rollback commands and final backlog disposition (`#1`–`#49`). Live deployment,
+database migration, Jarvis writer shutdown, and traffic switching remain explicitly held.

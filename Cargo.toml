@@ -1,8 +1,5 @@
 [workspace]
 members = [
-    "backend/api-gateway",
-    "backend/scraper",
-    "backend/ai-service",
     "backend/news",
 ]
 

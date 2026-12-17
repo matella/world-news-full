@@ -23,27 +23,6 @@ jobs:
       - run: cargo build --workspace --locked
       - run: python3 scripts/test_rust_runtime.py
       - run: python3 scripts/test_database.py
-  frontend:
-    runs-on: ubuntu-latest
-    env:
-      NEXT_TELEMETRY_DISABLED: '1'
-      DATABASE_URL: postgresql://fixture:fixture@127.0.0.1:1/fixture
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - run: npm ci
-        working-directory: frontend
-      - run: npm run typecheck && npm run lint && npm test && npm run build
-        working-directory: frontend
-      - run: npm audit --omit=dev --audit-level=high
-        working-directory: frontend
-      - run: python3 scripts/test_frontend.py
   persistence:
     runs-on: ubuntu-latest
     steps:
