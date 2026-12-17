@@ -82,6 +82,16 @@ struct Page {
     legacy: bool,
     notices: Vec<NoticeItem>,
     notices_next: Option<String>,
+    language_notice: Option<String>,
+    language_options: Vec<LanguageLink>,
+    translated_disagreements: Vec<crate::translations::DisplayDisagreement>,
+}
+struct LanguageLink {
+    code: String,
+    label: String,
+    href: String,
+    active: bool,
+    status: &'static str,
 }
 struct NoticeItem {
     label: &'static str,
@@ -119,6 +129,9 @@ impl Page {
             legacy: false,
             notices: vec![],
             notices_next: None,
+            language_notice: None,
+            language_options: vec![],
+            translated_disagreements: vec![],
         }
     }
 }
@@ -438,6 +451,7 @@ async fn story(
         if revision_id.is_some_and(|id| !valid_id(id)) {
             return Err(AppError::Validation("Invalid revision ID."));
         }
+        let requested_lang = query.0.get("lang").map(String::as_str);
         let repository = reader(&state).await?;
         let before = query
             .0
@@ -457,7 +471,13 @@ async fn story(
             .parse::<chrono_tz::Tz>()
             .map_err(|_| AppError::InvalidData)?;
         let snapshot = repository
-            .story_snapshot(&id, revision_id.map(String::as_str), before, &state.config.editorial)
+            .story_snapshot(
+                &id,
+                revision_id.map(String::as_str),
+                before,
+                requested_lang,
+                &state.config.editorial,
+            )
             .await?;
         let format_notices = |notices: crate::content::NoticePage| {
             let items = notices
@@ -503,15 +523,34 @@ async fn story(
                 Ok((StatusCode::GONE, page))
             }
             crate::repository::PublicStorySnapshot::Published {
-                revision,
+                mut revision,
                 current_revision_id,
                 notices,
                 evidence,
                 length,
+                variant,
             } => {
-                let canonical_path = revision_id
-                    .map(|rev| with_query(&base, &[("revision", rev)]))
-                    .unwrap_or_else(|| base.clone());
+                let mut canonical_pairs = Vec::new();
+                if let Some(rev) = revision_id {
+                    canonical_pairs.push(("revision", rev.as_str()));
+                }
+                if requested_lang.is_some()
+                    && variant.active_language != state.config.editorial.default_language
+                {
+                    canonical_pairs.push(("lang", variant.active_language.as_str()));
+                }
+                let canonical_path = if canonical_pairs.is_empty() {
+                    base.clone()
+                } else {
+                    with_query(&base, &canonical_pairs)
+                };
+                // Apply single-revision resolved variant cleanly (never mixes revisions).
+                revision.title = variant.title.clone();
+                revision.standfirst = variant.standfirst.clone();
+                revision.summary = variant.summary.clone();
+                revision.body = variant.body.clone();
+                revision.language = variant.active_language.clone();
+
                 let mut page = Page::new(
                     &state.config,
                     revision.title.clone(),
@@ -520,6 +559,87 @@ async fn story(
                 let (items, next) = format_notices(notices);
                 page.notices = items;
                 page.notices_next = next;
+                page.language_notice = match &variant.notice {
+                    crate::translations::ResolutionNotice::None => None,
+                    crate::translations::ResolutionNotice::ShowingTranslation {
+                        language,
+                        method,
+                        review_state,
+                        partial,
+                    } => Some(if *partial {
+                        format!(
+                            "Traduction partielle en {} ({}, {}). Les sections non traduites restent en langue originale ({}).",
+                            crate::translations::language_label_fr(language),
+                            method.label_fr(),
+                            review_state.label_fr(),
+                            crate::translations::language_label_fr(&variant.original_language),
+                        )
+                    } else {
+                        format!(
+                            "Version en {} ({}, {}). Langue originale : {}.",
+                            crate::translations::language_label_fr(language),
+                            method.label_fr(),
+                            review_state.label_fr(),
+                            crate::translations::language_label_fr(&variant.original_language),
+                        )
+                    }),
+                    crate::translations::ResolutionNotice::UntranslatedFallback {
+                        requested,
+                        showing,
+                    } => Some(format!(
+                        "Aucune traduction disponible en {} pour cette révision ; affichage en langue originale ({}).",
+                        crate::translations::language_label_fr(requested),
+                        crate::translations::language_label_fr(showing),
+                    )),
+                    crate::translations::ResolutionNotice::StaleTranslationFallback {
+                        requested,
+                        showing,
+                        ..
+                    } => Some(format!(
+                        "La traduction en {} correspond à une révision antérieure et n’est plus à jour ; affichage de la version originale actuelle ({}).",
+                        crate::translations::language_label_fr(requested),
+                        crate::translations::language_label_fr(showing),
+                    )),
+                    crate::translations::ResolutionNotice::UnsupportedLocaleFallback {
+                        requested,
+                        showing,
+                    } => Some(format!(
+                        "Code de langue non pris en charge (« {} ») ; affichage en langue originale ({}).",
+                        requested,
+                        crate::translations::language_label_fr(showing),
+                    )),
+                };
+                page.language_options = variant
+                    .options
+                    .iter()
+                    .map(|opt| LanguageLink {
+                        code: opt.language.clone(),
+                        label: opt.label.clone(),
+                        href: opt.href.clone(),
+                        active: opt.active,
+                        status: match &opt.availability {
+                            crate::translations::VariantAvailability::Original => "Original",
+                            crate::translations::VariantAvailability::Current {
+                                partial: true,
+                                ..
+                            } => "Traduction partielle",
+                            crate::translations::VariantAvailability::Current {
+                                review_state:
+                                    crate::translations::TranslationReviewState::LegacyUnverified,
+                                ..
+                            } => "Archive non vérifiée",
+                            crate::translations::VariantAvailability::Current { .. } => {
+                                "Traduction relue"
+                            }
+                            crate::translations::VariantAvailability::Stale { .. } => {
+                                "Obsolète (révision antérieure)"
+                            }
+                        },
+                    })
+                    .collect();
+                if let Some(disagreements) = variant.translated_disagreements.clone() {
+                    page.translated_disagreements = disagreements;
+                }
                 if revision_id.is_some() {
                     let superseded = current_revision_id.as_deref() != Some(revision.id.as_str());
                     page.message = Some(if superseded {
@@ -675,7 +795,14 @@ fn admin_allow(path: &str) -> Option<&'static str> {
             "story" | "origins" | "thread-actions",
             id,
         ]
-        | ["", "admin", "editor", "story", id, "sources"]
+        | [
+            "",
+            "admin",
+            "editor",
+            "story",
+            id,
+            "sources" | "translations",
+        ]
         | ["", "admin", "editor", "source", id, "origins"]
             if !id.is_empty() =>
         {
@@ -705,6 +832,16 @@ fn admin_allow(path: &str) -> Option<&'static str> {
             id,
             "edit" | "member" | "remove" | "split" | "merge-preview" | "merge",
         ] if !id.is_empty() => Some("POST"),
+        [
+            "",
+            "admin",
+            "editor",
+            "story",
+            id,
+            "translations",
+            tid,
+            "approve",
+        ] if !id.is_empty() && !tid.is_empty() => Some("POST"),
         _ => None,
     }
 }

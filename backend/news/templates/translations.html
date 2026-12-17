@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Traductions · {{ story_id }} · {{ masthead }}</title>
+<style>{% include "../src/web/admin/admin.css" %}</style>
+</head>
+<body>
+<header>
+  <strong>{{ masthead }}</strong>
+  <nav aria-label="Navigation administration">
+    <a href="/admin">Tableau de bord</a>
+    <a href="/admin/editor">Rédaction</a>
+    <a href="/admin/editor/story/{{ story_id }}">Article {{ story_id }}</a>
+  </nav>
+</header>
+<main>
+  <h1>Traductions de l’article {{ story_id }}</h1>
+  <p>Révision de référence : <code>{{ source_revision_id }}</code> (langue originale : <strong>{{ source_language }}</strong>). Aucune traduction automatique ou publication automatique n’est déclenchée.</p>
+  {% if let Some(msg) = flash %}<p role="status">{{ msg }}</p>{% endif %}
+  {% if let Some(err) = error %}<p role="alert">{{ err }}</p>{% endif %}
+
+  <section aria-labelledby="new-translation">
+    <h2 id="new-translation">Créer un brouillon de traduction manuelle</h2>
+    <form method="post" action="/admin/editor/story/{{ story_id }}/translations">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="source_revision_id" value="{{ source_revision_id }}">
+      <p><label>Code langue cible (ex. fr, en, nl, de) <input type="text" name="language" required maxlength="35" value="{{ draft_language }}"></label></p>
+      <p><label>Titre traduit <input type="text" name="title" required maxlength="500" value="{{ draft_title }}"></label></p>
+      <p><label>Chapô traduit (facultatif) <textarea name="standfirst" rows="2">{{ draft_standfirst }}</textarea></label></p>
+      <p><label>Résumé traduit (facultatif) <textarea name="summary" rows="2">{{ draft_summary }}</textarea></label></p>
+      <p><label>Corps traduit (un paragraphe par ligne ; préfixez <code>[claim:ID] </code> pour conserver une ancre de citation existante) <textarea name="body_text" rows="8" required>{{ draft_body }}</textarea></label></p>
+      <p><label>Note de provenance / révision <input type="text" name="note" required maxlength="500" value="{{ draft_note }}"></label></p>
+      <button type="submit">Enregistrer le brouillon</button>
+    </form>
+  </section>
+
+  <section aria-labelledby="existing-translations">
+    <h2 id="existing-translations">Versions enregistrées ({{ items.len() }})</h2>
+    {% if items.is_empty() %}
+    <p>Aucune traduction enregistrée pour cet article.</p>
+    {% else %}
+    <ul>
+      {% for item in items %}
+      <li>
+        <strong>{{ item.language }}</strong> · version #{{ item.number }} · révision source <code>{{ item.source_revision_id }}</code> (#{{ item.source_revision_number }}) ·
+        <span>{{ item.method_label }}</span> · <span>{{ item.state_label }}</span>
+        {% if item.is_stale %} · <strong>Obsolète (révision source dépassée)</strong>{% endif %}
+        <p>{{ item.title }}</p>
+        {% if is_publisher && item.can_approve %}
+        <form method="post" action="/admin/editor/story/{{ story_id }}/translations/{{ item.id }}/approve">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <label>Note de relecture <input type="text" name="review_note" required maxlength="500" value="Relecture humaine conforme à la révision source."></label>
+          <button type="submit">Approuver la traduction</button>
+        </form>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+</main>
+</body>
+</html>

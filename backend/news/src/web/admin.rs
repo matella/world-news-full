@@ -3,6 +3,7 @@ mod editor;
 mod evidence;
 mod origins;
 mod pipeline;
+mod translations;
 use super::*;
 use crate::auth::{AuthError, Login, Permission, Role, Session};
 use axum::{Form, extract::rejection::FormRejection, http::HeaderMap, routing::post};
@@ -40,6 +41,7 @@ pub(super) fn routes(state: AppState) -> Router<AppState> {
         .merge(editions::routes())
         .merge(evidence::routes())
         .merge(origins::routes())
+        .merge(translations::routes())
         .route("/admin/{*rest}", get(super::not_found))
         .route_layer(middleware::from_fn_with_state(state, guard))
 }
@@ -77,6 +79,7 @@ async fn guard(State(state): State<AppState>, mut request: Request, next: Next) 
                 "/admin/editor/story/{id}/review"
                     | "/admin/editor/story/{id}/publish"
                     | "/admin/editor/story/{id}/withdraw"
+                    | "/admin/editor/story/{id}/translations/{tid}/approve"
                     | "/admin/editions/{id}/publish"
             )
             || path == "/admin/editor/threads"

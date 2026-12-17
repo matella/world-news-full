@@ -11,12 +11,15 @@
 <main id="contenu">
 <h1{% if let Some(revision) = article %} lang="{{ revision.language }}"{% endif %}>{{ title }}</h1>
 {% if let Some(text) = message %}<p>{{ text }}</p>{% endif %}
+{% if !language_options.is_empty() %}<nav aria-label="Versions linguistiques"><span>Langues :</span> {% for opt in language_options %}{% if opt.active %}<strong lang="{{ opt.code }}">{{ opt.label }} ({{ opt.status }})</strong>{% else %}<a href="{{ opt.href }}" hreflang="{{ opt.code }}">{{ opt.label }} ({{ opt.status }})</a>{% endif %}{% if !loop.last %} · {% endif %}{% endfor %}</nav>{% endif %}
+{% if let Some(note) = language_notice %}<p role="note">{{ note }}</p>{% endif %}
 {% if !notices.is_empty() %}<section aria-labelledby="publication-notices"><h2 id="publication-notices">Publication, corrections et retrait</h2><ol>{% for notice in notices %}<li><strong>{{ notice.label }}</strong> · <time datetime="{{ notice.instant }}">{{ notice.date }}</time><p>{{ notice.reason }}</p></li>{% endfor %}</ol>{% if let Some(url) = notices_next %}<a rel="next" href="{{ url }}">Avis plus anciens</a>{% endif %}</section>{% endif %}
 {% if let Some(revision) = article %}
 <article lang="{{ revision.language }}">
 {% if legacy %}<p>Archive importée. Le processus de génération et la vérification d’origine ne sont pas attestés.</p>{% endif %}
 <p>Révision conservée : <time>{{ revision.created_at }}</time>.</p>
 {% include "article_body.html" %}
+{% if !translated_disagreements.is_empty() %}<section aria-labelledby="translated-disagreements"><h2 id="translated-disagreements">Désaccords rapportés (version traduite)</h2>{% for item in translated_disagreements %}<h3>{{ item.subject }}</h3><ul>{% for pos in item.positions %}<li>{% if let Some(attr) = pos.attribution %}<strong>{{ attr }} :</strong> {% endif %}{{ pos.statement }}</li>{% endfor %}</ul>{% endfor %}</section>{% endif %}
 {% include "citations.html" %}
 </article>
 {% endif %}

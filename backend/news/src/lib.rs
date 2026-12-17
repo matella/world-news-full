@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod auth;
 pub mod config;
 pub mod content;
@@ -10,6 +11,7 @@ pub mod operations;
 pub mod persistence;
 pub mod registry;
 pub mod repository;
+pub mod translations;
 pub mod web;
 pub mod worker;
 
