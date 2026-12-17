@@ -1,30 +1,78 @@
 <!doctype html>
-<html lang="fr">
+<html lang="fr" data-paper="{{ theme.paper.as_str() }}" data-density="{{ theme.density.as_str() }}" data-font="{{ theme.font.as_str() }}">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>{{ title }} · {{ masthead }}</title>
 {% if let Some(url) = canonical %}<link rel="canonical" href="{{ url }}">{% endif %}
+<link rel="stylesheet" href="/assets/reader.css">
 </head>
 <body>
-<a href="#contenu">Aller au contenu</a>
-<header><a href="/">{{ masthead }}</a><nav aria-label="Navigation principale"><a href="/archive">Archives</a> · <a href="/recherche">Recherche</a> · <a href="/sujets">Sujets</a></nav></header>
-<main id="contenu">
+<a class="skip-link" href="#contenu">Aller au contenu</a>
+<header class="site-header">
+  <div class="header-inner">
+    <div class="masthead-row">
+      <a class="masthead-link" href="/">{{ masthead }}</a>
+      <span class="masthead-meta">Journal indépendant · Lecture anonyme</span>
+    </div>
+    <nav class="primary-nav" aria-label="Navigation principale">
+      <a href="/"{% if active_nav == "home" %} aria-current="page"{% endif %}>Édition</a>
+      <a href="/archive"{% if active_nav == "archive" %} aria-current="page"{% endif %}>Archives</a>
+      <a href="/recherche"{% if active_nav == "search" %} aria-current="page"{% endif %}>Recherche</a>
+      <a href="/sujets"{% if active_nav == "topics" %} aria-current="page"{% endif %}>Sujets</a>
+    </nav>
+  </div>
+</header>
+<main id="contenu" class="site-main" tabindex="-1">
 <h1{% if let Some(revision) = article %} lang="{{ revision.language }}"{% endif %}>{{ title }}</h1>
-{% if let Some(text) = message %}<p>{{ text }}</p>{% endif %}
-{% if !language_options.is_empty() %}<nav aria-label="Versions linguistiques"><span>Langues :</span> {% for opt in language_options %}{% if opt.active %}<strong lang="{{ opt.code }}">{{ opt.label }} ({{ opt.status }})</strong>{% else %}<a href="{{ opt.href }}" hreflang="{{ opt.code }}">{{ opt.label }} ({{ opt.status }})</a>{% endif %}{% if !loop.last %} · {% endif %}{% endfor %}</nav>{% endif %}
-{% if let Some(note) = language_notice %}<p role="note">{{ note }}</p>{% endif %}
-{% if !notices.is_empty() %}<section aria-labelledby="publication-notices"><h2 id="publication-notices">Publication, corrections et retrait</h2><ol>{% for notice in notices %}<li><strong>{{ notice.label }}</strong> · <time datetime="{{ notice.instant }}">{{ notice.date }}</time><p>{{ notice.reason }}</p></li>{% endfor %}</ol>{% if let Some(url) = notices_next %}<a rel="next" href="{{ url }}">Avis plus anciens</a>{% endif %}</section>{% endif %}
+{% if let Some(text) = message %}<p class="notice-banner{% if edition_stale %} notice-banner-warn{% endif %}" role="status">{{ text }}</p>{% endif %}
+
+{% if !edition_cards.is_empty() %}
+<ol class="edition-grid" role="list">
+  {% for card in edition_cards %}
+  <li class="{% if card.is_lead %}lead-card{% else %}card{% endif %}{% if card.withdrawn %} card-withdrawn{% endif %}">
+    <div class="meta-line">
+      {% if card.is_lead %}<span class="badge badge-lead">À la une</span>{% endif %}
+      <span class="badge">{{ card.section_label }}</span>
+      {% if card.withdrawn %}<span class="badge badge-danger">Retiré</span>{% endif %}
+      {% if !card.detail.is_empty() %}<span>{{ card.detail }}</span>{% endif %}
+      {% if !card.reading_label.is_empty() %}<span>{{ card.reading_label }}</span>{% endif %}
+      {% if !card.sources_label.is_empty() %}<span>{{ card.sources_label }}</span>{% endif %}
+      {% if !card.lang_label.is_empty() %}<span>{{ card.lang_label }}</span>{% endif %}
+    </div>
+    <h2{% if let Some(lang) = card.language %} lang="{{ lang }}"{% endif %}>{% if let Some(href) = card.href %}<a href="{{ href }}">{{ card.title }}</a>{% else %}{{ card.title }}{% endif %}</h2>
+    {% if let Some(excerpt) = card.excerpt %}<p{% if card.is_lead %} class="standfirst"{% endif %}>{{ excerpt }}</p>{% endif %}
+    {% if let Some(note) = card.status_note %}<p class="notice-banner {% if card.withdrawn %}notice-banner-danger{% else %}notice-banner-warn{% endif %}">{{ note }}{% if let Some(href) = card.secondary_href %}{% if let Some(label) = card.secondary_label %} · <a href="{{ href }}">{{ label }}</a>{% endif %}{% endif %}</p>{% endif %}
+  </li>
+  {% endfor %}
+</ol>
+{% endif %}
+
+{% if prev_edition_href.is_some() || next_edition_href.is_some() %}
+<nav class="pagination-nav" aria-label="Navigation entre éditions">
+  {% if let Some(href) = prev_edition_href %}<a class="btn-secondary" rel="prev" href="{{ href }}">← Édition précédente</a>{% else %}<span></span>{% endif %}
+  {% if let Some(href) = next_edition_href %}<a class="btn-secondary" rel="next" href="{{ href }}">Édition suivante →</a>{% endif %}
+</nav>
+{% endif %}
+
+{% if !language_options.is_empty() %}<nav class="lang-switcher" aria-label="Versions linguistiques"><span>Langues :</span> {% for opt in language_options %}{% if opt.active %}<strong lang="{{ opt.code }}">{{ opt.label }} ({{ opt.status }})</strong>{% else %}<a href="{{ opt.href }}" hreflang="{{ opt.code }}">{{ opt.label }} ({{ opt.status }})</a>{% endif %}{% if !loop.last %} · {% endif %}{% endfor %}</nav>{% endif %}
+{% if let Some(note) = language_notice %}<p class="notice-banner" role="note">{{ note }}</p>{% endif %}
+{% if !notices.is_empty() %}<section class="notice-banner notice-banner-warn" aria-labelledby="publication-notices"><h2 id="publication-notices">Publication, corrections et retrait</h2><ol>{% for notice in notices %}<li><strong>{{ notice.label }}</strong> · <time datetime="{{ notice.instant }}">{{ notice.date }}</time><p>{{ notice.reason }}</p></li>{% endfor %}</ol>{% if let Some(url) = notices_next %}<a rel="next" href="{{ url }}">Avis plus anciens</a>{% endif %}</section>{% endif %}
 {% if let Some(revision) = article %}
-<article lang="{{ revision.language }}">
-{% if legacy %}<p>Archive importée. Le processus de génération et la vérification d’origine ne sont pas attestés.</p>{% endif %}
-<p>Révision conservée : <time>{{ revision.created_at }}</time>.</p>
+<article class="article-shell" lang="{{ revision.language }}">
+{% if legacy %}<p class="notice-banner notice-banner-warn" lang="fr">Archive importée. Le processus de génération et la vérification d’origine ne sont pas attestés.</p>{% endif %}
+<p class="meta-line" lang="fr">Révision conservée : <time datetime="{{ revision.created_at }}">{{ article_date }}</time>.</p>
 {% include "article_body.html" %}
-{% if !translated_disagreements.is_empty() %}<section aria-labelledby="translated-disagreements"><h2 id="translated-disagreements">Désaccords rapportés (version traduite)</h2>{% for item in translated_disagreements %}<h3>{{ item.subject }}</h3><ul>{% for pos in item.positions %}<li>{% if let Some(attr) = pos.attribution %}<strong>{{ attr }} :</strong> {% endif %}{{ pos.statement }}</li>{% endfor %}</ul>{% endfor %}</section>{% endif %}
+{% if !translated_disagreements.is_empty() %}<section class="provenance-section" aria-labelledby="translated-disagreements" lang="fr"><h2 id="translated-disagreements">Désaccords rapportés (version traduite)</h2><p>Positions attribuées aux sources mentionnées, non présentées comme des faits établis.</p>{% for item in translated_disagreements %}<div class="disagreement-box"><h3>{{ item.subject }}</h3><ul>{% for pos in item.positions %}<li>{% if let Some(attr) = pos.attribution %}<strong>{{ attr }} :</strong> {% endif %}{{ pos.statement }}</li>{% endfor %}</ul></div>{% endfor %}</section>{% endif %}
 {% include "citations.html" %}
 </article>
 {% endif %}
 {% if !items.is_empty() %}<ul>{% for item in items %}<li>{% if let Some(href) = item.href %}<a href="{{ href }}">{{ item.title }}</a>{% else %}<span>{{ item.title }}</span>{% endif %}{% if !item.detail.is_empty() %} — {{ item.detail }}{% endif %}{% if let Some(href) = item.secondary_href %}{% if let Some(label) = item.secondary_label %} (<a href="{{ href }}">{{ label }}</a>){% endif %}{% endif %}</li>{% endfor %}</ul>{% endif %}
-{% if let Some(href) = next %}<a href="{{ href }}" rel="next">Éditions précédentes</a>{% endif %}
+{% if let Some(href) = next %}<nav class="pagination-nav" aria-label="Pagination"><a class="btn-secondary" href="{{ href }}" rel="next">Éditions précédentes</a></nav>{% endif %}
 </main>
+<footer class="site-footer">
+  <span>{{ masthead }} · Édition manuelle vérifiée</span>
+  <span>Lecture sans compte · Sans suivi publicitaire</span>
+</footer>
 </body>
 </html>

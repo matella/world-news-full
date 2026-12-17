@@ -353,3 +353,22 @@ Implemented ADR 0032 (`docs/architecture/0032-ai-adapter-and-translations.md`),
   automatic stale detection after story corrections, repeatable-read public resolution on
   `/story/{id}?lang=...` without revision mixing, partial-translation handling, unsupported
   locale fallback, and JS-free language switching. No live migration or release occurred.
+
+## Rust newspaper design system, editions, stories and reader provenance (#34–#36)
+
+Implemented Node-free Askama design system and enriched reader presentation (`src/theme.rs`,
+`static/reader.css`, `templates/page.html`, `templates/article_body.html`,
+`templates/citations.html`, `templates/claim_refs.html`, `src/repository.rs`, `src/web.rs`,
+`docs/design-system.md`):
+- Typed allowlisted presentation settings (`paper`, `density`, `font`) via env and query,
+  embedded layered CSS at `/assets/reader.css` with WCAG AA contrast, light/dark/sepia/night
+  themes, `clamp()` fluid typography, `66ch` measure, `:focus-visible`, reduced-motion,
+  forced-colors, and print preview foundation under strict CSP (`style-src 'self'`).
+- Length-aware broadsheet edition layout preserving exact editorial order, `À la une` lead
+  prominence, section badges, standfirst/summary excerpts without duplication, per-entry
+  reading estimates, batched source/origin counts and available languages (zero N+1 queries),
+  adjacent edition prev/next navigation, honest stale-edition banners, and correction/withdrawal
+  overlays.
+- Accessible provenance and citation presentation with safe `http(s)` URL checks, bidirectional
+  `:target`-highlighted claim ↔ citation links, clearly labeled non-factual uncertainty and
+  disagreement blocks, and paginated public change history without leaking private actors/notes.

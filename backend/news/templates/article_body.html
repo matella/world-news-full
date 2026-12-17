@@ -1,14 +1,14 @@
-<p lang="fr">{{ revision.format.label() }} · {{ revision.kind.label() }}</p>
+<p class="meta-line" lang="fr"><span class="badge">{{ revision.format.label() }}</span> <span class="badge">{{ revision.kind.label() }}</span></p>
 {% include "article_length.html" %}
 {% if let Some(text) = revision.visible_standfirst() %}<p class="standfirst">{{ text }}</p>{% endif %}
-{% if let Some(text) = revision.visible_summary() %}<details><summary lang="fr">En bref</summary><p>{{ text }}</p></details>{% endif %}
+{% if let Some(text) = revision.visible_summary() %}<details class="summary-box"><summary lang="fr">En bref</summary><p>{{ text }}</p></details>{% endif %}
 {% for block in revision.body %}
 {% match block %}
 {% when ContentBlock::Paragraph { text } %}<p>{{ text }}</p>
 {% when ContentBlock::Heading { text, level } %}{% if *level == 2 %}<h2>{{ text }}</h2>{% else %}<h3>{{ text }}</h3>{% endif %}
 {% when ContentBlock::Claim { id, text } %}<p id="claim-{{ id }}">{{ text }}{% include "claim_refs.html" %}</p>
 {% when ContentBlock::Section { role, blocks } %}
-<section aria-labelledby="section-{{ role.key() }}"><h2 id="section-{{ role.key() }}" lang="fr">{{ role.label() }}</h2>
+<section class="{% if role.key() == "uncertainty" %}uncertainty-section{% else %}context-section{% endif %}" aria-labelledby="section-{{ role.key() }}"><h2 id="section-{{ role.key() }}" lang="fr">{{ role.label() }}</h2>
 {% for child in blocks %}{% match child %}
 {% when SectionBlock::Paragraph { text } %}<p>{{ text }}</p>
 {% when SectionBlock::Claim { id, text } %}<p id="claim-{{ id }}">{{ text }}{% include "claim_refs.html" %}</p>

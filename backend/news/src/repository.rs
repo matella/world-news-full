@@ -354,6 +354,59 @@ impl Repository {
                 .map_err(|e| AppError::database("edition_withdrawal_notices", e))?;
                 notice_rows.into_iter().collect()
             };
+        let active_rev_ids: Vec<String> = rows
+            .iter()
+            .filter(|r| !r.withdrawn)
+            .map(|r| r.revision_id.clone())
+            .collect();
+        let mut citation_counts: std::collections::BTreeMap<String, (usize, usize)> =
+            std::collections::BTreeMap::new();
+        let mut translation_langs: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
+        if !active_rev_ids.is_empty() {
+            let cit_rows: Vec<(String, i64, i64)> = sqlx::query_as(
+                "SELECT revision_id, COUNT(DISTINCT source_id)::bigint, \
+                 COUNT(DISTINCT CASE WHEN origin_state='documented' THEN origin_snapshot::text END)::bigint \
+                 FROM news.public_citations WHERE revision_id = ANY($1) GROUP BY revision_id",
+            )
+            .bind(&active_rev_ids)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| AppError::database("edition_citation_counts", e))?;
+            for (rev_id, outlets, origins) in cit_rows {
+                citation_counts.insert(rev_id, (outlets.max(0) as usize, origins.max(0) as usize));
+            }
+            let lang_rows: Vec<(String, String)> = sqlx::query_as(
+                "SELECT DISTINCT source_revision_id, lower(language) \
+                 FROM news.public_translations WHERE source_revision_id = ANY($1) \
+                 ORDER BY source_revision_id, lower(language)",
+            )
+            .bind(&active_rev_ids)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| AppError::database("edition_translation_langs", e))?;
+            for (rev_id, lang) in lang_rows {
+                translation_langs.entry(rev_id).or_default().push(lang);
+            }
+        }
+        let previous_edition: Option<NaiveDate> = sqlx::query_scalar(
+            "SELECT MAX(edition_date) FROM news.public_editions \
+             WHERE publication_timezone=$1 AND edition_date < $2",
+        )
+        .bind(timezone)
+        .bind(date)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| AppError::database("edition_prev", e))?;
+        let next_edition: Option<NaiveDate> = sqlx::query_scalar(
+            "SELECT MIN(edition_date) FROM news.public_editions \
+             WHERE publication_timezone=$1 AND edition_date > $2",
+        )
+        .bind(timezone)
+        .bind(date)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| AppError::database("edition_next", e))?;
         let entries = rows
             .into_iter()
             .map(|row| {
@@ -383,6 +436,13 @@ impl Repository {
                 } else {
                     None
                 };
+                let (source_count, origin_count) = citation_counts
+                    .get(&row.revision_id)
+                    .copied()
+                    .unwrap_or((0, 0));
+                let available_translations = translation_langs
+                    .remove(&row.revision_id)
+                    .unwrap_or_default();
                 Ok(PublicEditionEntry {
                     story_id: row.story_id,
                     revision_id: row.revision_id,
@@ -390,6 +450,9 @@ impl Repository {
                     is_lead: row.is_lead,
                     corrected,
                     withdrawal_reason,
+                    source_count,
+                    origin_count,
+                    available_translations,
                     revision,
                 })
             })
@@ -397,7 +460,12 @@ impl Repository {
         tx.commit()
             .await
             .map_err(|e| AppError::database("edition_snapshot_commit", e))?;
-        Ok(PublicEditionSnapshot { edition, entries })
+        Ok(PublicEditionSnapshot {
+            edition,
+            entries,
+            previous_edition,
+            next_edition,
+        })
     }
     /// Consistent repeatable-read snapshot for a public story page (withdrawn status,
     /// notices, current/requested revision, public citations, length report and translations).
@@ -503,11 +571,16 @@ pub(crate) struct PublicEditionEntry {
     pub is_lead: bool,
     pub corrected: bool,
     pub withdrawal_reason: Option<String>,
+    pub source_count: usize,
+    pub origin_count: usize,
+    pub available_translations: Vec<String>,
     pub revision: Option<Revision>,
 }
 pub(crate) struct PublicEditionSnapshot {
     pub edition: EditionSummary,
     pub entries: Vec<PublicEditionEntry>,
+    pub previous_edition: Option<NaiveDate>,
+    pub next_edition: Option<NaiveDate>,
 }
 pub(crate) enum PublicStorySnapshot {
     Withdrawn {
