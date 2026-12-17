@@ -450,7 +450,11 @@ pub fn resolve_variant(
         None => {
             if orig_lang == default_lang {
                 (None, ResolutionNotice::None)
-            } else if let Some(tr) = current_by_lang.get(&default_lang).copied() {
+            } else if let Some(tr) = current_by_lang
+                .get(&default_lang)
+                .copied()
+                .filter(|tr| tr.review_state == TranslationReviewState::Reviewed)
+            {
                 (
                     Some(tr),
                     ResolutionNotice::ShowingTranslation {
