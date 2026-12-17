@@ -112,6 +112,12 @@ def main():
             disc_env=dict(env,WORLDNEWS_TEST_DATABASE_URL=f"postgres://postgres:synthetic-schema-only@127.0.0.1:{port}/{disc_database}")
             cargo_suite("reader_discovery",disc_env)
             run("exec",name,"psql","-U","postgres","-d","postgres","-v","ON_ERROR_STOP=1","-c","DROP DATABASE "+disc_database)
+        if (ROOT/"backend/news/tests/release_parity.rs").is_file():
+            parity_database=database+"_parity"
+            run("exec",name,"psql","-U","postgres","-d","postgres","-v","ON_ERROR_STOP=1","-c","CREATE DATABASE "+parity_database)
+            parity_env=dict(env,WORLDNEWS_TEST_DATABASE_URL=f"postgres://postgres:synthetic-schema-only@127.0.0.1:{port}/{parity_database}")
+            cargo_suite("release_parity",parity_env)
+            run("exec",name,"psql","-U","postgres","-d","postgres","-v","ON_ERROR_STOP=1","-c","DROP DATABASE "+parity_database)
         if (ROOT/"backend/news/tests/registry.rs").is_file():
             registry_database=database+"_registry"
             run("exec",name,"psql","-U","postgres","-d","postgres","-v","ON_ERROR_STOP=1","-c","CREATE DATABASE "+registry_database)
