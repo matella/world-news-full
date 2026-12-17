@@ -418,3 +418,15 @@ on public `200 OK` routes with immediate correction/withdrawal invalidation, and
 `scripts/benchmark_rust.py`. Recorded real synthetic-corpus latency, concurrency (`175.8 req/s`
 at 16 workers), ETag invalidation, probe, and `EXPLAIN ANALYZE` results in
 `docs/operations/telemetry.md`, `docs/operations/performance.md`, and `docs/evidence/performance.md`.
+
+## Canonical deployment path (#46, #5) and recovery/upgrade drills (#47)
+
+Implemented ADR 0034 (`docs/architecture/0034-canonical-deployment-and-recovery.md`),
+`docker/Dockerfile.world-news` (multi-stage locked Rust 1.91 build, non-root UID 10001,
+CA certificates, built-in `--healthcheck`), `docker/docker-compose.rust.yml` (canonical
+single-host Postgres 18 persistent-volume stack + opt-in `--profile worker`), archived
+`k8s/README.md`, operational runbooks (`docs/operations/deployment.md`,
+`docs/operations/backup-restore.md`, `docs/operations/upgrade-rollback.md`), and executable
+`scripts/drill_recovery.py`. Verified Postgres 18 volume durability, pre-migration 503 guard,
+`pg_dump -Fc` / `pg_restore --exit-on-error` integrity, restored HTTP serving, and Compose
+manifest validation in `docs/evidence/recovery-drill.md`. No live deployment occurred.
