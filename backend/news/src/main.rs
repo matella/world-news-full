@@ -16,6 +16,47 @@ async fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         .with_writer(std::io::stderr)
         .init();
     let arguments: Vec<_> = std::env::args().skip(1).collect();
+    if arguments.first().is_some_and(|arg| arg == "--healthcheck") {
+        let target = arguments
+            .get(1)
+            .cloned()
+            .or_else(|| {
+                std::env::var("BIND_ADDR").ok().and_then(|addr| {
+                    addr.parse::<std::net::SocketAddr>()
+                        .ok()
+                        .map(|sa| format!("http://127.0.0.1:{}/health/live", sa.port()))
+                })
+            })
+            .unwrap_or_else(|| "http://127.0.0.1:3001/health/live".into());
+        return run_http_healthcheck(&target).await;
+    }
+    if arguments == ["--healthcheck-worker"] {
+        let config = Arc::new(Config::from_env().map_err(std::io::Error::other)?);
+        let pool = persistence::pool(&config);
+        let db_ok = persistence::database_available(&pool).await;
+        let schema_ok = db_ok && persistence::schema_available(&pool).await;
+        pool.close().await;
+        let status = if schema_ok {
+            "ok"
+        } else if db_ok {
+            "schema_unavailable"
+        } else {
+            "database_unavailable"
+        };
+        println!(
+            "{}",
+            serde_json::json!({
+                "status": status,
+                "database": if db_ok { "ok" } else { "error" },
+                "schema": if schema_ok { "ok" } else { "unavailable" }
+            })
+        );
+        return Ok(if schema_ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        });
+    }
     if arguments
         .first()
         .is_some_and(|arg| arg == "--import-legacy")
@@ -215,6 +256,49 @@ async fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         editor_pool.close().await;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn run_http_healthcheck(raw_url: &str) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let parsed = url::Url::parse(raw_url)?;
+    if parsed.scheme() != "http"
+        || !matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+    {
+        return Err("Healthcheck URL must target loopback HTTP only.".into());
+    }
+    let host = parsed.host_str().unwrap_or("127.0.0.1");
+    let port = parsed.port().unwrap_or(80);
+    let path = match parsed.query() {
+        Some(q) => format!("{}?{q}", parsed.path()),
+        None => parsed.path().to_owned(),
+    };
+    let timeout = std::time::Duration::from_secs(3);
+    let probe = tokio::time::timeout(timeout, async {
+        let mut stream = tokio::net::TcpStream::connect((host, port)).await?;
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\nUser-Agent: world-news-healthcheck\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).await?;
+        let mut buf = Vec::new();
+        stream.take(4096).read_to_end(&mut buf).await?;
+        let first_line = String::from_utf8_lossy(&buf)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_owned();
+        Ok::<bool, std::io::Error>(first_line.starts_with("HTTP/1.1 200") || first_line.starts_with("HTTP/1.0 200"))
+    })
+    .await;
+    match probe {
+        Ok(Ok(true)) => {
+            println!("{{\"status\":\"ok\"}}");
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => {
+            eprintln!("{{\"status\":\"unhealthy\"}}");
+            Ok(ExitCode::FAILURE)
+        }
+    }
 }
 
 async fn shutdown() {

@@ -111,6 +111,57 @@ impl Operations {
         tx.commit().await.map_err(db)?;
         Ok(row)
     }
+
+    pub async fn pipeline_metrics(
+        &self,
+        session: &Session,
+    ) -> Result<crate::telemetry::PipelineMetrics, AppError> {
+        let (mut tx, _) = auth::begin_authorised(&self.pool, session, Permission::Edit).await?;
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            norm_wait: i64,
+            norm_age: i64,
+            ext_wait: i64,
+            ext_age: i64,
+            paused_feeds: i64,
+            stale_feeds: i64,
+            failed_24h: i64,
+            last_success_age: Option<i64>,
+        }
+        let row: Row = sqlx::query_as(
+            "SELECT \
+               (SELECT count(*) FROM news.normalization_jobs WHERE state IN ('queued','retry','running')) AS norm_wait, \
+               (SELECT COALESCE(GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - MIN(created_at)))))::bigint, 0) \
+                FROM news.normalization_jobs WHERE state IN ('queued','retry','running')) AS norm_age, \
+               (SELECT count(*) FROM news.extraction_jobs WHERE state IN ('queued','retry','running')) AS ext_wait, \
+               (SELECT COALESCE(GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - MIN(created_at)))))::bigint, 0) \
+                FROM news.extraction_jobs WHERE state IN ('queued','retry','running')) AS ext_age, \
+               (SELECT count(*) FROM news.feeds WHERE fetch_paused) AS paused_feeds, \
+               (SELECT count(*) FROM news.feeds f JOIN news.sources s ON s.id=f.source_id \
+                WHERE f.enabled AND s.enabled AND NOT f.fetch_paused \
+                  AND f.last_success_at IS NOT NULL \
+                  AND f.last_success_at < clock_timestamp() - make_interval(secs => f.poll_seconds * 2)) AS stale_feeds, \
+               ((SELECT count(*) FROM news.normalization_jobs WHERE state='failed' AND updated_at >= now() - interval '24 hours') \
+                + (SELECT count(*) FROM news.extraction_jobs WHERE state='failed' AND GREATEST(created_at, available_at) >= now() - interval '24 hours')) AS failed_24h, \
+               (SELECT CASE WHEN MAX(last_success_at) IS NULL THEN NULL \
+                            ELSE GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (now() - MAX(last_success_at)))))::bigint END \
+                FROM news.feeds) AS last_success_age",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        tx.commit().await.map_err(db)?;
+        Ok(crate::telemetry::PipelineMetrics {
+            normalization_waiting: row.norm_wait,
+            normalization_oldest_age_seconds: row.norm_age,
+            extraction_waiting: row.ext_wait,
+            extraction_oldest_age_seconds: row.ext_age,
+            paused_feeds: row.paused_feeds,
+            stale_feeds: row.stale_feeds,
+            failed_jobs_24h: row.failed_24h,
+            last_ingest_success_age_seconds: row.last_success_age,
+        })
+    }
     pub async fn articles(
         &self,
         session: &Session,

@@ -18,6 +18,7 @@ fn state(timeout: Duration) -> AppState {
         request_timeout: timeout,
         auth: None,
         editor_pool: None,
+        metrics: Arc::new(crate::telemetry::Metrics::new()),
     }
 }
 async fn app() -> Router {
@@ -387,4 +388,52 @@ async fn reader_stylesheet_serves_node_free_css_with_cache_and_strict_csp() {
     assert!(css.contains("@layer base, tokens, layout, components, utilities, print;"));
     assert!(css.contains("prefers-reduced-motion: reduce"));
     assert!(css.contains("@media print"));
+}
+
+#[tokio::test]
+async fn conditional_etag_returns_304_and_propagates_sanitized_request_id() {
+    let app = app().await;
+    let first = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/assets/reader.css")
+                .header("x-request-id", "trace-44.ok")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    assert!(first.headers().contains_key("x-request-id"));
+    assert_ne!(first.headers()["x-request-id"], "trace-44.ok");
+    let etag = first.headers()[header::ETAG].to_str().unwrap().to_owned();
+
+    let second = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/assets/reader.css")
+                .header(header::IF_NONE_MATCH, &etag)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(second.status(), StatusCode::NOT_MODIFIED);
+    assert!(text(second).await.is_empty());
+
+    // Admin operational endpoints require auth and are unavailable when admin is disabled.
+    assert_eq!(
+        request(app.clone(), "GET", "/admin/status", Body::empty())
+            .await
+            .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        request(app, "GET", "/admin/metrics", Body::empty())
+            .await
+            .status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
 }

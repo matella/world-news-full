@@ -43,7 +43,9 @@ def exercise(binary, owner_url, reader_url, writer_url):
             response = error
         body = response.read().decode()
         assert response.headers.get("X-Request-Id")
-        assert response.headers.get("Cache-Control") == "no-store"
+        is_public_ok = response.status == 200 and not path.startswith(("/admin", "/health"))
+        expected_cc = "public, max-age=0, must-revalidate" if is_public_ok else "no-store"
+        assert response.headers.get("Cache-Control") == expected_cc, (path, response.headers.get("Cache-Control"))
         return response, body
 
     with tempfile.TemporaryFile() as log:

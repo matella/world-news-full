@@ -62,6 +62,7 @@ struct AppState {
     request_timeout: Duration,
     auth: Option<Arc<AuthService>>,
     editor_pool: Option<PgPool>,
+    metrics: Arc<crate::telemetry::Metrics>,
 }
 #[derive(Clone)]
 struct QueryValues(BTreeMap<String, String>);
@@ -219,6 +220,7 @@ pub fn router_with_editor(
         request_timeout: REQUEST_TIMEOUT,
         auth,
         editor_pool: private_pool,
+        metrics: Arc::new(crate::telemetry::Metrics::new()),
     };
     let admin_routes = admin::routes(state.clone());
     with_boundary(
@@ -1120,12 +1122,34 @@ async fn live() -> Json<Value> {
     Json(json!({"status": "ok"}))
 }
 async fn ready(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
+    let db_ok = persistence::database_available(&state.pool).await;
+    if !db_ok {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "status": "database_unavailable",
+                "database": "error",
+                "schema": "unknown"
+            })),
+        );
+    }
     if persistence::schema_available(&state.pool).await {
-        (StatusCode::OK, Json(json!({"status": "schema_ready"})))
+        (
+            StatusCode::OK,
+            Json(json!({
+                "status": "schema_ready",
+                "database": "ok",
+                "schema": "ok"
+            })),
+        )
     } else {
         (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"status": "schema_unavailable"})),
+            Json(json!({
+                "status": "schema_unavailable",
+                "database": "ok",
+                "schema": "mismatch_or_pending"
+            })),
         )
     }
 }
@@ -1186,6 +1210,7 @@ fn canonical_path(path: &str) -> Option<&str> {
     }
 }
 async fn request_boundary(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    // Always generate a server-owned request ID; never trust or reflect a caller-supplied value.
     let request_id = format!(
         "{:x}-{:x}",
         SystemTime::now()
@@ -1194,9 +1219,22 @@ async fn request_boundary(State(state): State<AppState>, request: Request, next:
             .as_nanos(),
         REQUEST_SEQUENCE.fetch_add(1, Ordering::Relaxed)
     );
+    let _client_trace = crate::telemetry::sanitize_request_id(
+        request
+            .headers()
+            .get("x-request-id")
+            .and_then(|v| v.to_str().ok()),
+    );
+    let if_none_match = request
+        .headers()
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     let is_admin = request.uri().path() == "/admin" || request.uri().path().starts_with("/admin/");
+    let is_health = request.uri().path().starts_with("/health/");
     let start = Instant::now();
     let method = request.method().clone();
+    state.metrics.inc_in_flight();
     let result = tokio::time::timeout(state.request_timeout, async {
         if request.uri().path().len() > 4096
             || request.uri().query().is_some_and(|q| q.len() > 4096)
@@ -1276,15 +1314,59 @@ async fn request_boundary(State(state): State<AppState>, request: Request, next:
             "La requête a dépassé le délai autorisé. Réessayez plus tard.",
         )
     });
-    if method == Method::HEAD {
-        *response.body_mut() = Body::empty();
-    }
     let route = response
         .extensions_mut()
         .remove::<MatchedRoute>()
         .map(|r| r.0)
         .unwrap_or_else(|| "unmatched".into());
+    // Compute content-hashed weak ETag on public 200 GET/HEAD responses so any revision,
+    // correction, withdrawal, translation, theme, or print change immediately invalidates cache.
+    if !is_admin
+        && !is_health
+        && matches!(method, Method::GET | Method::HEAD)
+        && response.status() == StatusCode::OK
+    {
+        let (mut parts, body) = response.into_parts();
+        if let Ok(bytes) = to_bytes(body, 4 * 1024 * 1024).await {
+            use sha2::{Digest, Sha256};
+            let hash = Sha256::digest(&bytes);
+            let mut hex = String::with_capacity(16);
+            for byte in &hash[..8] {
+                hex.push_str(&format!("{byte:02x}"));
+            }
+            let etag = format!("W/\"{hex}\"");
+            if let Ok(val) = HeaderValue::from_str(&etag) {
+                parts.headers.insert(header::ETAG, val);
+            }
+            if !parts.headers.contains_key(header::CACHE_CONTROL) {
+                parts.headers.insert(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("public, max-age=0, must-revalidate"),
+                );
+            }
+            let matched_etag = if_none_match.as_deref().is_some_and(|inm| {
+                inm.split(',')
+                    .map(str::trim)
+                    .any(|tag| tag == etag || tag == "*")
+            });
+            if matched_etag {
+                parts.status = StatusCode::NOT_MODIFIED;
+                response = Response::from_parts(parts, Body::empty());
+            } else if method == Method::HEAD {
+                response = Response::from_parts(parts, Body::empty());
+            } else {
+                response = Response::from_parts(parts, Body::from(bytes));
+            }
+        } else {
+            response = Response::from_parts(parts, Body::empty());
+        }
+    } else if method == Method::HEAD {
+        *response.body_mut() = Body::empty();
+    }
     let status = response.status();
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+    state.metrics.dec_in_flight();
+    state.metrics.observe(&route, status.as_u16(), elapsed_ms);
     let headers = response.headers_mut();
     headers.insert(
         "x-request-id",
@@ -1328,7 +1410,7 @@ async fn request_boundary(State(state): State<AppState>, request: Request, next:
             _ => "OTHER",
         },
         status = status.as_u16(),
-        elapsed_ms = start.elapsed().as_millis() as u64,
+        elapsed_ms,
         "http request completed"
     );
     response

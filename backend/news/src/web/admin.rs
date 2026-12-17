@@ -33,6 +33,8 @@ struct LoginInput {
 pub(super) fn routes(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/admin", get(dashboard))
+        .route("/admin/status", get(operational_status))
+        .route("/admin/metrics", get(operational_metrics))
         .route("/admin/login", get(login_form).post(login))
         .route("/admin/logout", post(logout))
         .route("/admin/publishing", get(publishing))
@@ -260,6 +262,72 @@ async fn dashboard(
         Err(_) => failure(&state, AuthError::Unavailable),
     }
 }
+async fn operational_status(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+) -> Response {
+    let Some(pool) = &state.editor_pool else {
+        return failure(&state, AuthError::Unavailable);
+    };
+    let db_ok = persistence::database_available(&state.pool).await;
+    let schema_ok = db_ok && persistence::schema_available(&state.pool).await;
+    let pipeline = match crate::operations::Operations::new(pool.clone())
+        .pipeline_metrics(&session)
+        .await
+    {
+        Ok(m) => m,
+        Err(AppError::Forbidden) => return failure(&state, AuthError::Forbidden),
+        Err(_) => return failure(&state, AuthError::Unavailable),
+    };
+    (
+        StatusCode::OK,
+        Json(json!({
+            "liveness": "ok",
+            "database": if db_ok { "ok" } else { "error" },
+            "schema": if schema_ok { "ok" } else { "unavailable" },
+            "pipeline": {
+                "normalization_waiting": pipeline.normalization_waiting,
+                "normalization_oldest_age_seconds": pipeline.normalization_oldest_age_seconds,
+                "extraction_waiting": pipeline.extraction_waiting,
+                "extraction_oldest_age_seconds": pipeline.extraction_oldest_age_seconds,
+                "paused_feeds": pipeline.paused_feeds,
+                "stale_feeds": pipeline.stale_feeds,
+                "failed_jobs_24h": pipeline.failed_jobs_24h,
+                "last_ingest_success_age_seconds": pipeline.last_ingest_success_age_seconds,
+            }
+        })),
+    )
+        .into_response()
+}
+
+async fn operational_metrics(
+    State(state): State<AppState>,
+    Extension(session): Extension<Session>,
+) -> Response {
+    let Some(pool) = &state.editor_pool else {
+        return failure(&state, AuthError::Unavailable);
+    };
+    let schema_ok = persistence::schema_available(&state.pool).await;
+    let pipeline = match crate::operations::Operations::new(pool.clone())
+        .pipeline_metrics(&session)
+        .await
+    {
+        Ok(m) => m,
+        Err(AppError::Forbidden) => return failure(&state, AuthError::Forbidden),
+        Err(_) => return failure(&state, AuthError::Unavailable),
+    };
+    let body = state.metrics.render_prometheus(&pipeline, schema_ok);
+    (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
+        )],
+        body,
+    )
+        .into_response()
+}
+
 async fn publishing() -> Response {
     Redirect::to("/admin/editor?filter=in_review").into_response()
 }
