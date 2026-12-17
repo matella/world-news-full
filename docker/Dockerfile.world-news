@@ -1,0 +1,31 @@
+# Multi-stage locked build for the authoritative Rust world-news web & worker binary (#46).
+FROM rust:1.91-bookworm AS builder
+
+WORKDIR /src
+
+# Copy workspace manifests, lockfile, embedded configs, and application sources.
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY config ./config
+COPY backend ./backend
+
+RUN cargo build --release --locked -p world-news \
+    && strip /src/target/release/world-news
+
+FROM debian:bookworm-slim AS runtime
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 worldnews \
+    && useradd --system --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin worldnews
+
+COPY --from=builder /src/target/release/world-news /usr/local/bin/world-news
+
+USER 10001:10001
+ENV BIND_ADDR=0.0.0.0:3001
+EXPOSE 3001
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["/usr/local/bin/world-news", "--healthcheck"]
+
+ENTRYPOINT ["/usr/local/bin/world-news"]

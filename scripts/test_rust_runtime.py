@@ -63,7 +63,7 @@ def main():
             assert status == 503 and "Service indisponible" in body
             assert request("/edition/2026-02-30")[0] == 400
             assert request("/story/missing")[0] == 503
-            assert request("/recherche?q=synthetic-sensitive-query")[0] == 501
+            assert request("/recherche?q=synthetic-sensitive-query")[0] == 503
             assert request("/admin")[0] == 503
             process.terminate()
             code = process.wait(timeout=10)
