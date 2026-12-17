@@ -1,11 +1,17 @@
 <!doctype html>
-<html lang="fr" data-paper="{{ theme.paper.as_str() }}" data-density="{{ theme.density.as_str() }}" data-font="{{ theme.font.as_str() }}">
+<html lang="fr" data-paper="{{ theme.paper.as_str() }}" data-density="{{ theme.density.as_str() }}" data-font="{{ theme.font.as_str() }}"{% if let Some(ps) = print_size %} data-print-size="{{ ps }}"{% endif %}>
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>{{ title }} · {{ masthead }}</title>
-{% if let Some(url) = canonical %}<link rel="canonical" href="{{ url }}">{% endif %}
+{% if let Some(desc) = meta_description %}<meta name="description" content="{{ desc }}">{% endif %}
+{% if let Some(url) = canonical %}<link rel="canonical" href="{{ url }}"><meta property="og:url" content="{{ url }}">{% endif %}
+<meta property="og:title" content="{{ title }}">
+<meta property="og:type" content="{% if article.is_some() %}article{% else %}website{% endif %}">
+<link rel="alternate" type="application/rss+xml" title="{{ masthead }} (RSS)" href="/feed.xml">
+<link rel="alternate" type="application/atom+xml" title="{{ masthead }} (Atom)" href="/atom.xml">
 <link rel="stylesheet" href="/assets/reader.css">
+{% if let Some(ld) = json_ld %}<script type="application/ld+json">{{ ld|safe }}</script>{% endif %}
 </head>
 <body>
 <a class="skip-link" href="#contenu">Aller au contenu</a>
@@ -20,7 +26,34 @@
       <a href="/archive"{% if active_nav == "archive" %} aria-current="page"{% endif %}>Archives</a>
       <a href="/recherche"{% if active_nav == "search" %} aria-current="page"{% endif %}>Recherche</a>
       <a href="/sujets"{% if active_nav == "topics" %} aria-current="page"{% endif %}>Sujets</a>
+      <a href="/feed.xml">RSS</a>
     </nav>
+    <details class="reader-prefs no-print">
+      <summary>Préférences locales et favoris (sur cet appareil uniquement)</summary>
+      <div class="reader-prefs-panel">
+        <div class="filter-field">
+          <label for="pref-paper">Papier</label>
+          <select id="pref-paper"><option value="cream">Crème</option><option value="white">Blanc</option><option value="sepia">Sépia</option><option value="night">Nuit</option></select>
+        </div>
+        <div class="filter-field">
+          <label for="pref-size">Taille du texte</label>
+          <select id="pref-size"><option value="normal">Standard</option><option value="large">Grande</option><option value="xlarge">Très grande</option></select>
+        </div>
+        <div class="filter-field">
+          <label for="pref-density">Densité</label>
+          <select id="pref-density"><option value="compact">Compacte</option><option value="comfortable">Confortable</option><option value="spacious">Aérée</option></select>
+        </div>
+        <div class="filter-field">
+          <label for="pref-font">Police</label>
+          <select id="pref-font"><option value="editorial">Éditoriale</option><option value="serif">Sérif</option><option value="sans">Sans sérif</option></select>
+        </div>
+        <button id="pref-reset" class="btn-secondary" type="button">Réinitialiser</button>
+        <button id="pref-export" class="btn-secondary" type="button">Exporter JSON</button>
+        <label class="btn-secondary" for="pref-import">Importer JSON <input id="pref-import" type="file" accept="application/json,.json" class="visually-hidden"></label>
+      </div>
+      <p id="reader-prefs-status" role="status" aria-live="polite" class="meta-line"></p>
+      <ul id="local-bookmarks-list" aria-label="Favoris enregistrés sur cet appareil"></ul>
+    </details>
   </div>
 </header>
 <main id="contenu" class="site-main" tabindex="-1">
@@ -28,6 +61,10 @@
 {% if let Some(text) = message %}<p class="notice-banner{% if edition_stale %} notice-banner-warn{% endif %}" role="status">{{ text }}</p>{% endif %}
 
 {% if !edition_cards.is_empty() %}
+<div class="article-actions no-print">
+  <button type="button" class="btn-secondary" data-print-size="a4" hidden>Imprimer l’édition (A4)</button>
+  <button type="button" class="btn-secondary" data-print-size="letter" hidden>Imprimer l’édition (Letter)</button>
+</div>
 <ol class="edition-grid" role="list">
   {% for card in edition_cards %}
   <li class="{% if card.is_lead %}lead-card{% else %}card{% endif %}{% if card.withdrawn %} card-withdrawn{% endif %}">
@@ -55,11 +92,19 @@
 </nav>
 {% endif %}
 
+{% if let Some(wid) = withdrawn_story_id %}<div data-withdrawn-story-id="{{ wid }}" hidden></div>{% endif %}
+
 {% if !language_options.is_empty() %}<nav class="lang-switcher" aria-label="Versions linguistiques"><span>Langues :</span> {% for opt in language_options %}{% if opt.active %}<strong lang="{{ opt.code }}">{{ opt.label }} ({{ opt.status }})</strong>{% else %}<a href="{{ opt.href }}" hreflang="{{ opt.code }}">{{ opt.label }} ({{ opt.status }})</a>{% endif %}{% if !loop.last %} · {% endif %}{% endfor %}</nav>{% endif %}
 {% if let Some(note) = language_notice %}<p class="notice-banner" role="note">{{ note }}</p>{% endif %}
 {% if !notices.is_empty() %}<section class="notice-banner notice-banner-warn" aria-labelledby="publication-notices"><h2 id="publication-notices">Publication, corrections et retrait</h2><ol>{% for notice in notices %}<li><strong>{{ notice.label }}</strong> · <time datetime="{{ notice.instant }}">{{ notice.date }}</time><p>{{ notice.reason }}</p></li>{% endfor %}</ol>{% if let Some(url) = notices_next %}<a rel="next" href="{{ url }}">Avis plus anciens</a>{% endif %}</section>{% endif %}
 {% if let Some(revision) = article %}
-<article class="article-shell" lang="{{ revision.language }}">
+<div class="article-actions no-print">
+  <button id="article-bookmark-btn" type="button" class="btn-secondary" aria-pressed="false" hidden>Enregistrer dans les favoris locaux</button>
+  <button type="button" class="btn-secondary" data-print-size="a4" hidden>Imprimer (A4)</button>
+  <button type="button" class="btn-secondary" data-print-size="letter" hidden>Imprimer (Letter)</button>
+</div>
+<p id="article-resume-banner" class="notice-banner no-print" role="status" hidden></p>
+<article class="article-shell" lang="{{ revision.language }}" data-story-id="{{ revision.story_id }}" data-revision-id="{{ revision.id }}" data-story-title="{{ revision.title }}">
 {% if legacy %}<p class="notice-banner notice-banner-warn" lang="fr">Archive importée. Le processus de génération et la vérification d’origine ne sont pas attestés.</p>{% endif %}
 <p class="meta-line" lang="fr">Révision conservée : <time datetime="{{ revision.created_at }}">{{ article_date }}</time>.</p>
 {% include "article_body.html" %}
@@ -72,7 +117,8 @@
 </main>
 <footer class="site-footer">
   <span>{{ masthead }} · Édition manuelle vérifiée</span>
-  <span>Lecture sans compte · Sans suivi publicitaire</span>
+  <span>Lecture sans compte · <a href="/feed.xml">RSS</a> · <a href="/atom.xml">Atom</a> · <a href="/sitemap.xml">Plan du site</a></span>
 </footer>
+<script src="/assets/reader.js" defer></script>
 </body>
 </html>

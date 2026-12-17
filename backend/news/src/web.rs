@@ -67,6 +67,7 @@ struct AppState {
 struct QueryValues(BTreeMap<String, String>);
 
 const READER_CSS: &str = include_str!("../static/reader.css");
+const READER_JS: &str = include_str!("../static/reader.js");
 
 #[derive(Template)]
 #[template(path = "page.html")]
@@ -74,8 +75,12 @@ struct Page {
     masthead: String,
     title: String,
     theme: crate::theme::Theme,
+    print_size: Option<&'static str>,
     active_nav: &'static str,
     canonical: Option<String>,
+    meta_description: Option<String>,
+    json_ld: Option<String>,
+    withdrawn_story_id: Option<String>,
     message: Option<String>,
     edition_stale: bool,
     edition_cards: Vec<EditionCard>,
@@ -137,6 +142,7 @@ impl Page {
             masthead: config.masthead.clone(),
             title: title.into(),
             theme: config.theme,
+            print_size: None,
             active_nav: "",
             canonical: path.map(|path| {
                 // Only paths constructed by this module enter here; never trust Host/Forwarded.
@@ -146,6 +152,9 @@ impl Page {
                     path
                 )
             }),
+            meta_description: None,
+            json_ld: None,
+            withdrawn_story_id: None,
             message: None,
             edition_stale: false,
             edition_cards: vec![],
@@ -172,6 +181,15 @@ impl Page {
             query.0.get("density").map(String::as_str),
             query.0.get("font").map(String::as_str),
         );
+        self.print_size =
+            query
+                .0
+                .get("print")
+                .and_then(|v| match v.trim().to_ascii_lowercase().as_str() {
+                    "a4" => Some("a4"),
+                    "letter" => Some("letter"),
+                    _ => None,
+                });
         self
     }
 }
@@ -207,6 +225,13 @@ pub fn router_with_editor(
         Router::new()
             .route("/", get(home))
             .route("/assets/reader.css", get(reader_css))
+            .route("/assets/reader.js", get(reader_js))
+            .route("/feed.xml", get(rss_feed))
+            .route("/atom.xml", get(atom_feed))
+            .route("/sitemap.xml", get(sitemap_index))
+            .route("/sitemap/editions/{page}", get(sitemap_editions))
+            .route("/sitemap/stories/{page}", get(sitemap_stories))
+            .route("/robots.txt", get(robots_txt))
             .route("/edition/{date}", get(edition))
             .route("/story/{id}", get(story))
             .route("/archive", get(reader_views::archive))
@@ -323,6 +348,188 @@ async fn reader_css() -> Response {
             ),
         ],
         READER_CSS,
+    )
+        .into_response()
+}
+
+async fn reader_js() -> Response {
+    (
+        StatusCode::OK,
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/javascript; charset=utf-8"),
+            ),
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=3600"),
+            ),
+        ],
+        READER_JS,
+    )
+        .into_response()
+}
+
+async fn rss_feed(State(state): State<AppState>) -> Response {
+    let result: Result<String, AppError> = async {
+        let _ = reader(&state).await?;
+        let stories = crate::syndication::recent_published_stories(
+            &state.pool,
+            &state.config.editorial.publication_timezone,
+        )
+        .await?;
+        Ok(crate::syndication::render_rss(
+            &state.config.masthead,
+            &state.config.public_url,
+            &stories,
+            state.config.feed_content_mode,
+        ))
+    }
+    .await;
+    match result {
+        Ok(xml) => (
+            StatusCode::OK,
+            [(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/rss+xml; charset=utf-8"),
+            )],
+            xml,
+        )
+            .into_response(),
+        Err(err) => render(&state.config, Err(err)),
+    }
+}
+
+async fn atom_feed(State(state): State<AppState>) -> Response {
+    let result: Result<String, AppError> = async {
+        let _ = reader(&state).await?;
+        let stories = crate::syndication::recent_published_stories(
+            &state.pool,
+            &state.config.editorial.publication_timezone,
+        )
+        .await?;
+        Ok(crate::syndication::render_atom(
+            &state.config.masthead,
+            &state.config.public_url,
+            &stories,
+            state.config.feed_content_mode,
+        ))
+    }
+    .await;
+    match result {
+        Ok(xml) => (
+            StatusCode::OK,
+            [(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/atom+xml; charset=utf-8"),
+            )],
+            xml,
+        )
+            .into_response(),
+        Err(err) => render(&state.config, Err(err)),
+    }
+}
+
+async fn sitemap_index(State(state): State<AppState>) -> Response {
+    let result: Result<String, AppError> = async {
+        let _ = reader(&state).await?;
+        crate::syndication::render_sitemap_index(
+            &state.pool,
+            &state.config.public_url,
+            &state.config.editorial.publication_timezone,
+        )
+        .await
+    }
+    .await;
+    match result {
+        Ok(xml) => (
+            StatusCode::OK,
+            [(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/xml; charset=utf-8"),
+            )],
+            xml,
+        )
+            .into_response(),
+        Err(err) => render(&state.config, Err(err)),
+    }
+}
+
+fn parse_sitemap_page(raw: &str) -> Result<i64, AppError> {
+    let stem = raw.strip_suffix(".xml").ok_or(AppError::NotFound)?;
+    let num = stem.parse::<i64>().map_err(|_| AppError::NotFound)?;
+    if (1..=200).contains(&num) {
+        Ok(num)
+    } else {
+        Err(AppError::NotFound)
+    }
+}
+
+async fn sitemap_editions(
+    State(state): State<AppState>,
+    path: Result<Path<String>, PathRejection>,
+) -> Response {
+    let result: Result<String, AppError> = async {
+        let Path(raw) = path.map_err(|_| AppError::NotFound)?;
+        let page = parse_sitemap_page(&raw)?;
+        let _ = reader(&state).await?;
+        crate::syndication::render_editions_sitemap(
+            &state.pool,
+            &state.config.public_url,
+            &state.config.editorial.publication_timezone,
+            page,
+        )
+        .await
+    }
+    .await;
+    match result {
+        Ok(xml) => (
+            StatusCode::OK,
+            [(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/xml; charset=utf-8"),
+            )],
+            xml,
+        )
+            .into_response(),
+        Err(err) => render(&state.config, Err(err)),
+    }
+}
+
+async fn sitemap_stories(
+    State(state): State<AppState>,
+    path: Result<Path<String>, PathRejection>,
+) -> Response {
+    let result: Result<String, AppError> = async {
+        let Path(raw) = path.map_err(|_| AppError::NotFound)?;
+        let page = parse_sitemap_page(&raw)?;
+        let _ = reader(&state).await?;
+        crate::syndication::render_stories_sitemap(&state.pool, &state.config.public_url, page)
+            .await
+    }
+    .await;
+    match result {
+        Ok(xml) => (
+            StatusCode::OK,
+            [(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/xml; charset=utf-8"),
+            )],
+            xml,
+        )
+            .into_response(),
+        Err(err) => render(&state.config, Err(err)),
+    }
+}
+
+async fn robots_txt(State(state): State<AppState>) -> Response {
+    (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain; charset=utf-8"),
+        )],
+        crate::syndication::render_robots_txt(&state.config.public_url),
     )
         .into_response()
 }
@@ -635,7 +842,9 @@ async fn story(
         };
         match snapshot {
             crate::repository::PublicStorySnapshot::Withdrawn { notices } => {
-                let mut page = Page::new(&state.config, "Article retiré", Some(&base));
+                let mut page = Page::new(&state.config, "Article retiré", Some(&base))
+                    .with_theme_query(&query);
+                page.withdrawn_story_id = Some(id.clone());
                 let (items, next) = format_notices(notices);
                 page.notices = items;
                 page.notices_next = next;
@@ -682,6 +891,23 @@ async fn story(
                     .with_timezone(&zone)
                     .format("%Y-%m-%d %H:%M %Z")
                     .to_string();
+                let description = crate::search::build_plain_snippet(
+                    revision.standfirst.as_deref(),
+                    revision.summary.as_deref(),
+                    &revision.body,
+                    None,
+                );
+                if !description.is_empty() {
+                    page.meta_description = Some(description.clone());
+                }
+                if let Some(canon) = &page.canonical {
+                    page.json_ld = Some(crate::syndication::article_json_ld(
+                        &state.config.masthead,
+                        canon,
+                        &revision,
+                        &description,
+                    ));
+                }
                 let (items, next) = format_notices(notices);
                 page.notices = items;
                 page.notices_next = next;
@@ -1076,9 +1302,11 @@ async fn request_boundary(State(state): State<AppState>, request: Request, next:
     headers.insert("referrer-policy", HeaderValue::from_static("same-origin"));
     headers.insert(
         "content-security-policy",
-        HeaderValue::from_static(
-            "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
-        ),
+        HeaderValue::from_static(if is_admin {
+            "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        } else {
+            "default-src 'none'; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        }),
     );
     if status.is_client_error() || status.is_server_error() || is_admin {
         headers.insert("x-robots-tag", HeaderValue::from_static("noindex"));

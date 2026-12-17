@@ -615,6 +615,38 @@
     align-items: center;
   }
 
+  .reader-prefs {
+    margin-block-start: 0.75rem;
+    font-family: var(--font-ui);
+    font-size: 0.875rem;
+  }
+
+  .reader-prefs summary {
+    cursor: pointer;
+    font-weight: 600;
+    color: var(--ink-secondary);
+  }
+
+  .reader-prefs-panel {
+    margin-block-start: 0.65rem;
+    padding: 0.85rem 1rem;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-sm);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem 1rem;
+    align-items: end;
+  }
+
+  .article-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-block-end: 1rem;
+    font-family: var(--font-ui);
+  }
+
   .visually-hidden {
     position: absolute;
     inline-size: 1px;
@@ -630,9 +662,19 @@
 
 /* Print stylesheet (#43 preview — expanded and verified in O02) */
 @layer print {
+  @page {
+    size: A4;
+    margin: 1.6cm;
+  }
+
+  @page letter-sheet {
+    size: letter;
+    margin: 0.65in;
+  }
+
   @media print {
-    @page {
-      margin: 1.6cm;
+    :root[data-print-size="letter"] body {
+      page: letter-sheet;
     }
 
     :root {
