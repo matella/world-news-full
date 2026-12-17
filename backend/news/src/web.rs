@@ -66,16 +66,25 @@ struct AppState {
 #[derive(Clone)]
 struct QueryValues(BTreeMap<String, String>);
 
+const READER_CSS: &str = include_str!("../static/reader.css");
+
 #[derive(Template)]
 #[template(path = "page.html")]
 struct Page {
     masthead: String,
     title: String,
+    theme: crate::theme::Theme,
+    active_nav: &'static str,
     canonical: Option<String>,
     message: Option<String>,
+    edition_stale: bool,
+    edition_cards: Vec<EditionCard>,
+    prev_edition_href: Option<String>,
+    next_edition_href: Option<String>,
     items: Vec<Item>,
     next: Option<String>,
     article: Option<Revision>,
+    article_date: String,
     evidence: Option<crate::citations::Report>,
     length: Option<crate::length::Report>,
     length_private: bool,
@@ -85,6 +94,22 @@ struct Page {
     language_notice: Option<String>,
     language_options: Vec<LanguageLink>,
     translated_disagreements: Vec<crate::translations::DisplayDisagreement>,
+}
+struct EditionCard {
+    is_lead: bool,
+    section_label: String,
+    title: String,
+    href: Option<String>,
+    language: Option<String>,
+    detail: String,
+    reading_label: String,
+    sources_label: String,
+    lang_label: String,
+    excerpt: Option<String>,
+    status_note: Option<String>,
+    secondary_label: Option<String>,
+    secondary_href: Option<String>,
+    withdrawn: bool,
 }
 struct LanguageLink {
     code: String,
@@ -111,6 +136,8 @@ impl Page {
         Self {
             masthead: config.masthead.clone(),
             title: title.into(),
+            theme: config.theme,
+            active_nav: "",
             canonical: path.map(|path| {
                 // Only paths constructed by this module enter here; never trust Host/Forwarded.
                 format!(
@@ -120,9 +147,14 @@ impl Page {
                 )
             }),
             message: None,
+            edition_stale: false,
+            edition_cards: vec![],
+            prev_edition_href: None,
+            next_edition_href: None,
             items: vec![],
             next: None,
             article: None,
+            article_date: String::new(),
             evidence: None,
             length: None,
             length_private: false,
@@ -133,6 +165,14 @@ impl Page {
             language_options: vec![],
             translated_disagreements: vec![],
         }
+    }
+    fn with_theme_query(mut self, query: &QueryValues) -> Self {
+        self.theme = self.theme.with_query(
+            query.0.get("paper").map(String::as_str),
+            query.0.get("density").map(String::as_str),
+            query.0.get("font").map(String::as_str),
+        );
+        self
     }
 }
 
@@ -166,6 +206,7 @@ pub fn router_with_editor(
     with_boundary(
         Router::new()
             .route("/", get(home))
+            .route("/assets/reader.css", get(reader_css))
             .route("/edition/{date}", get(edition))
             .route("/story/{id}", get(story))
             .route("/archive", get(archive))
@@ -266,7 +307,25 @@ fn with_query(path: &str, pairs: &[(&str, &str)]) -> String {
     format!("{path}?{query}")
 }
 
-async fn home(State(state): State<AppState>) -> Response {
+async fn reader_css() -> Response {
+    (
+        StatusCode::OK,
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/css; charset=utf-8"),
+            ),
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=3600"),
+            ),
+        ],
+        READER_CSS,
+    )
+        .into_response()
+}
+
+async fn home(State(state): State<AppState>, Extension(query): Extension<QueryValues>) -> Response {
     let result = async {
         let repository = reader(&state).await?;
         match repository
@@ -274,10 +333,12 @@ async fn home(State(state): State<AppState>) -> Response {
             .await?
         {
             Some(edition) => {
-                edition_page(&state, &repository, edition.edition_date, "/", true).await
+                edition_page(&state, &repository, edition.edition_date, "/", true, &query).await
             }
             None => {
-                let mut page = Page::new(&state.config, "Aucune édition publiée", Some("/"));
+                let mut page = Page::new(&state.config, "Aucune édition publiée", Some("/"))
+                    .with_theme_query(&query);
+                page.active_nav = "home";
                 page.message = Some("Le journal ne contient encore aucune édition publiée.".into());
                 Ok(page)
             }
@@ -288,13 +349,22 @@ async fn home(State(state): State<AppState>) -> Response {
 }
 async fn edition(
     State(state): State<AppState>,
+    Extension(query): Extension<QueryValues>,
     path: Result<Path<String>, PathRejection>,
 ) -> Response {
     let result = async {
         let Path(value) = path.map_err(|_| AppError::Validation("Invalid path."))?;
         let day = date(&value)?;
         let repository = reader(&state).await?;
-        edition_page(&state, &repository, day, &format!("/edition/{day}"), false).await
+        edition_page(
+            &state,
+            &repository,
+            day,
+            &format!("/edition/{day}"),
+            false,
+            &query,
+        )
+        .await
     }
     .await;
     render(&state.config, result)
@@ -334,6 +404,7 @@ async fn edition_page(
     day: NaiveDate,
     canonical_path: &str,
     is_home: bool,
+    query: &QueryValues,
 ) -> Result<Page, AppError> {
     let snapshot = repository
         .edition_snapshot(day, &state.config.editorial.publication_timezone)
@@ -342,29 +413,57 @@ async fn edition_page(
         &state.config,
         format!("Édition du {}", snapshot.edition.edition_date),
         Some(canonical_path),
-    );
+    )
+    .with_theme_query(query);
+    page.active_nav = if is_home { "home" } else { "archive" };
+    page.prev_edition_href = snapshot.previous_edition.map(|d| format!("/edition/{d}"));
+    page.next_edition_href = snapshot.next_edition.map(|d| format!("/edition/{d}"));
     let mut total_words: u64 = 0;
     let mut approx_count: usize = 0;
     let mut readable_count: usize = 0;
+    let wpm = u64::from(state.config.editorial.reading_words_per_minute);
     for entry in snapshot.entries {
-        let section = taxonomy_section_label(&state.config, &entry.section);
-        let prefix = if entry.is_lead { "À la une · " } else { "" };
-        match entry.revision {
+        let section = taxonomy_section_label(&state.config, &entry.section).to_owned();
+        let card = match entry.revision {
             Some(revision) => {
                 readable_count += 1;
                 let words = crate::length::body_words(&revision.body);
                 total_words += u64::from(words);
-                if !crate::length::supported(&revision.language) {
+                let reading_label = if crate::length::supported(&revision.language) {
+                    let mins = u64::from(words).div_ceil(wpm);
+                    format!("~{mins} min ({words} mots)")
+                } else {
                     approx_count += 1;
+                    format!("{words} unités (estim. non calibrée)")
+                };
+                let sources_label = if entry.source_count > 0 {
+                    format!(
+                        "{} source(s) · {} origine(s)",
+                        entry.source_count, entry.origin_count
+                    )
+                } else {
+                    String::new()
+                };
+                let mut langs = vec![revision.language.to_ascii_uppercase()];
+                for tr in &entry.available_translations {
+                    let up = tr.to_ascii_uppercase();
+                    if !langs.contains(&up) {
+                        langs.push(up);
+                    }
                 }
-                let mut detail = format!(
-                    "{prefix}{section} · {} · {}",
+                let lang_label = format!("Langues : {}", langs.join(", "));
+                let detail = format!(
+                    "{} · {}",
                     format_label(revision.format),
                     kind_label(revision.kind)
                 );
-                if entry.corrected {
-                    detail.push_str(" · Corrigé depuis cette édition");
-                }
+                let excerpt = revision
+                    .visible_standfirst()
+                    .or_else(|| revision.visible_summary())
+                    .map(str::to_owned);
+                let status_note = entry
+                    .corrected
+                    .then(|| "Corrigé depuis cette édition".to_owned());
                 let (secondary_label, secondary_href) = if entry.corrected {
                     (
                         Some("Lire la version actuelle".into()),
@@ -373,32 +472,50 @@ async fn edition_page(
                 } else {
                     (None, None)
                 };
-                page.items.push(Item {
+                EditionCard {
+                    is_lead: entry.is_lead,
+                    section_label: section,
                     title: revision.title,
                     href: Some(with_query(
                         &path_segment("story", &entry.story_id),
                         &[("revision", &entry.revision_id)],
                     )),
+                    language: Some(revision.language),
                     detail,
+                    reading_label,
+                    sources_label,
+                    lang_label,
+                    excerpt,
+                    status_note,
                     secondary_label,
                     secondary_href,
-                });
+                    withdrawn: false,
+                }
             }
             None => {
-                let mut detail = format!("{prefix}{section}");
-                if let Some(reason) = entry.withdrawal_reason {
-                    detail.push_str(" · Avis de retrait : ");
-                    detail.push_str(&reason);
-                }
-                page.items.push(Item {
+                let status_note = match entry.withdrawal_reason {
+                    Some(reason) => format!("Avis de retrait : {reason}"),
+                    None => "Avis de retrait : contenu indisponible.".to_owned(),
+                };
+                EditionCard {
+                    is_lead: entry.is_lead,
+                    section_label: section.clone(),
                     title: "Article retiré".into(),
                     href: None,
-                    detail,
+                    language: None,
+                    detail: String::new(),
+                    reading_label: String::new(),
+                    sources_label: String::new(),
+                    lang_label: String::new(),
+                    excerpt: None,
+                    status_note: Some(status_note),
                     secondary_label: Some("Voir l’avis de retrait".into()),
                     secondary_href: Some(path_segment("story", &entry.story_id)),
-                });
+                    withdrawn: true,
+                }
             }
-        }
+        };
+        page.edition_cards.push(card);
     }
     let mut notes = Vec::new();
     if is_home {
@@ -410,8 +527,9 @@ async fn edition_page(
             .map_err(|_| AppError::InvalidData)?;
         let today = chrono::Utc::now().with_timezone(&zone).date_naive();
         if snapshot.edition.edition_date < today {
+            page.edition_stale = true;
             notes.push(format!(
-                "Dernière édition publiée : {} ({}).",
+                "Dernière édition publiée : {} ({}). Aucune nouvelle édition n’est encore publiée aujourd’hui.",
                 snapshot.edition.edition_date, snapshot.edition.publication_timezone
             ));
         }
@@ -429,7 +547,7 @@ async fn edition_page(
             ));
         }
     }
-    if page.items.is_empty() {
+    if page.edition_cards.is_empty() {
         notes.push("Cette édition ne contient aucun article.".into());
     }
     if !notes.is_empty() {
@@ -555,7 +673,13 @@ async fn story(
                     &state.config,
                     revision.title.clone(),
                     Some(&canonical_path),
-                );
+                )
+                .with_theme_query(&query);
+                page.article_date = revision
+                    .created_at
+                    .with_timezone(&zone)
+                    .format("%Y-%m-%d %H:%M %Z")
+                    .to_string();
                 let (items, next) = format_notices(notices);
                 page.notices = items;
                 page.notices_next = next;
@@ -1016,7 +1140,9 @@ async fn request_boundary(State(state): State<AppState>, request: Request, next:
         "x-request-id",
         HeaderValue::from_str(&request_id).expect("generated ASCII ID"),
     );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if !headers.contains_key(header::CACHE_CONTROL) {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     headers.insert(
         "x-content-type-options",
         HeaderValue::from_static("nosniff"),

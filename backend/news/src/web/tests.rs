@@ -368,3 +368,23 @@ async fn admin_method_not_allowed_allow_headers_match_registered_routes() {
         );
     }
 }
+
+#[tokio::test]
+async fn reader_stylesheet_serves_node_free_css_with_cache_and_strict_csp() {
+    let app = app().await;
+    let response = request(app, "GET", "/assets/reader.css", Body::empty()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/css; charset=utf-8"
+    );
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "public, max-age=3600"
+    );
+    assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+    let css = text(response).await;
+    assert!(css.contains("@layer base, tokens, layout, components, utilities, print;"));
+    assert!(css.contains("prefers-reduced-motion: reduce"));
+    assert!(css.contains("@media print"));
+}

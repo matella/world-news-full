@@ -1,4 +1,4 @@
-use crate::{domain::EditorialPolicy, taxonomy::Taxonomy};
+use crate::{domain::EditorialPolicy, taxonomy::Taxonomy, theme::Theme};
 use sqlx::{
     ConnectOptions,
     postgres::{PgConnectOptions, PgSslMode},
@@ -10,6 +10,7 @@ pub struct Config {
     pub bind: SocketAddr,
     pub public_url: Url,
     pub masthead: String,
+    pub theme: Theme,
     pub editorial: EditorialPolicy,
     pub taxonomy: Taxonomy,
     database: PgConnectOptions,
@@ -141,10 +142,12 @@ impl Config {
         if masthead.trim().is_empty() || masthead.chars().count() > 120 {
             return Err("NEWS_MASTHEAD must contain 1 to 120 characters");
         }
+        let theme = Theme::from_lookup(&get);
         Ok(Self {
             bind,
             public_url,
             masthead,
+            theme,
             editorial,
             taxonomy,
             database: database.disable_statement_logging(),
