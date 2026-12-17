@@ -430,3 +430,15 @@ single-host Postgres 18 persistent-volume stack + opt-in `--profile worker`), ar
 `scripts/drill_recovery.py`. Verified Postgres 18 volume durability, pre-migration 503 guard,
 `pg_dump -Fc` / `pg_restore --exit-on-error` integrity, restored HTTP serving, and Compose
 manifest validation in `docs/evidence/recovery-drill.md`. No live deployment occurred.
+
+## Complete publication parity, security boundaries & release QA (#48, #23)
+
+Added `backend/news/tests/release_parity.rs` (wired into `scripts/test_database.py`) exercising
+the full Jarvis-free, AI-free independent intake -> draft -> submit -> review -> publish ->
+manual translation -> edition composition/publication -> public read across all routes ->
+410 withdrawal journey alongside legacy archive import parity and security-boundary assertions.
+Fixed a real SQL column bug discovered by this suite in `Operations::pipeline_metrics`
+(`news.extraction_jobs` uses `GREATEST(created_at, available_at)`, not `updated_at`). Recorded
+the GADS-aligned QA, license/secret scan, coverage limitations, and rollback references in
+`docs/evidence/release-readiness.md`. Completes `#23`'s remaining independent edition acceptance
+and `#48`; live cutover remains explicitly held.

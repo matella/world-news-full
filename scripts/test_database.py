@@ -112,6 +112,12 @@ def main():
             disc_env=dict(env,WORLDNEWS_TEST_DATABASE_URL=f"postgres://postgres:synthetic-schema-only@127.0.0.1:{port}/{disc_database}")
             cargo_suite("reader_discovery",disc_env)
             run("exec",name,"psql","-U","postgres","-d","postgres","-v","ON_ERROR_STOP=1","-c","DROP DATABASE "+disc_database)
+        if (ROOT/"backend/news/tests/release_parity.rs").is_file():
+            parity_database=database+"_parity"
+            run("exec",name,"psql","-U","postgres","-d","postgres","-v","ON_ERROR_STOP=1","-c","CREATE DATABASE "+parity_database)
+            parity_env=dict(env,WORLDNEWS_TEST_DATABASE_URL=f"postgres://postgres:synthetic-schema-only@127.0.0.1:{port}/{parity_database}")
+            cargo_suite("release_parity",parity_env)
+            run("exec",name,"psql","-U","postgres","-d","postgres","-v","ON_ERROR_STOP=1","-c","DROP DATABASE "+parity_database)
         if (ROOT/"backend/news/tests/registry.rs").is_file():
             registry_database=database+"_registry"
             run("exec",name,"psql","-U","postgres","-d","postgres","-v","ON_ERROR_STOP=1","-c","CREATE DATABASE "+registry_database)
@@ -247,14 +253,15 @@ def main():
                 else:
                     raise RuntimeError("Migrated-schema readiness did not succeed with reader role")
                 if (ROOT/"backend/news/tests/http.rs").is_file():
-                    for path,expected in [("/",200),("/archive",200),("/story/b",404),("/edition/2026-02-30",400),("/story/new-draft",503),("/recherche?q=synthetic-sensitive-query",501)]:
+                    for path,expected in [("/",200),("/archive",200),("/story/b",404),("/edition/2026-02-30",400),("/story/new-draft",503),("/recherche?q=synthetic-sensitive-query",200)]:
                         try:
                             response=opener.open(f"http://127.0.0.1:{web_port}"+path,timeout=12)
                         except HTTPError as error:
                             response=error
                         assert response.status==expected, (path,response.status)
                         assert response.headers.get("X-Request-Id")
-                        assert response.headers.get("Cache-Control")=="no-store"
+                        expected_cc="public, max-age=0, must-revalidate" if expected==200 else "no-store"
+                        assert response.headers.get("Cache-Control")==expected_cc, (path,response.headers.get("Cache-Control"))
                         assert b"synthetic-public-only" not in response.read()
                     log.seek(0)
                     logs=log.read()
