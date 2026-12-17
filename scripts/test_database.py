@@ -254,7 +254,8 @@ def main():
                             response=error
                         assert response.status==expected, (path,response.status)
                         assert response.headers.get("X-Request-Id")
-                        assert response.headers.get("Cache-Control")=="no-store"
+                        expected_cc="public, max-age=0, must-revalidate" if expected==200 else "no-store"
+                        assert response.headers.get("Cache-Control")==expected_cc, (path,response.headers.get("Cache-Control"))
                         assert b"synthetic-public-only" not in response.read()
                     log.seek(0)
                     logs=log.read()
