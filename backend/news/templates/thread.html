@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="fr" data-paper="{{ theme.paper.as_str() }}" data-density="{{ theme.density.as_str() }}" data-font="{{ theme.font.as_str() }}">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{ title }} · {{ masthead }}</title>
+{% if let Some(url) = canonical %}<link rel="canonical" href="{{ url }}">{% endif %}
+<link rel="stylesheet" href="/assets/reader.css">
+</head>
+<body>
+<a class="skip-link" href="#contenu">Aller au contenu</a>
+<header class="site-header">
+  <div class="header-inner">
+    <div class="masthead-row">
+      <a class="masthead-link" href="/">{{ masthead }}</a>
+      <span class="masthead-meta">Chronologie d’un sujet suivi</span>
+    </div>
+    <nav class="primary-nav" aria-label="Navigation principale">
+      <a href="/">Édition</a>
+      <a href="/archive">Archives</a>
+      <a href="/recherche">Recherche</a>
+      <a href="/sujets" aria-current="page">Sujets</a>
+    </nav>
+  </div>
+</header>
+<main id="contenu" class="site-main" tabindex="-1">
+  <p class="meta-line"><a href="/sujets">← Tous les sujets</a> · <span class="badge">{{ state_label }}</span></p>
+  <h1>{{ title }}</h1>
+  {% if has_unknown_dates %}
+  <p class="notice-banner notice-banner-warn" role="note">Certains développements importés ou historiques ne disposent pas d’une date de mise à jour vérifiée ; aucune date n’est inventée.</p>
+  {% endif %}
+
+  <ol class="edition-grid" role="list">
+    {% for entry in entries %}
+    <li class="card">
+      <div class="meta-line">
+        <span class="badge">{{ entry.development_kind }}</span>
+        {% if let Some(iso) = entry.update_iso %}<time datetime="{{ iso }}">{{ entry.update_label }}</time>{% else %}<span>{{ entry.update_label }}</span>{% endif %}
+      </div>
+      <h2 lang="{{ entry.language }}"><a href="{{ entry.story_href }}">{{ entry.story_title }}</a></h2>
+      {% if !entry.editions.is_empty() %}
+      <p class="meta-line">Éditions : {% for ed in entry.editions %}<a href="{{ ed.href }}">{{ ed.label }}</a>{% if !loop.last %}, {% endif %}{% endfor %}</p>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+
+  {% if let Some(href) = next %}
+  <nav class="pagination-nav" aria-label="Pagination de la chronologie">
+    <span></span>
+    <a class="btn-secondary" href="{{ href }}" rel="next">Développements précédents →</a>
+  </nav>
+  {% endif %}
+</main>
+<footer class="site-footer">
+  <span>{{ masthead }} · Chronologie éditoriale vérifiée</span>
+  <span>Aucune synthèse « ce qui a changé » n’est générée sans fait enregistré</span>
+</footer>
+</body>
+</html>

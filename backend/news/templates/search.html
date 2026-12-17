@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="fr" data-paper="{{ theme.paper.as_str() }}" data-density="{{ theme.density.as_str() }}" data-font="{{ theme.font.as_str() }}">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex, follow">
+<title>{{ title }} · {{ masthead }}</title>
+{% if let Some(url) = canonical %}<link rel="canonical" href="{{ url }}">{% endif %}
+<link rel="stylesheet" href="/assets/reader.css">
+</head>
+<body>
+<a class="skip-link" href="#contenu">Aller au contenu</a>
+<header class="site-header">
+  <div class="header-inner">
+    <div class="masthead-row">
+      <a class="masthead-link" href="/">{{ masthead }}</a>
+      <span class="masthead-meta">Recherche indexée multilingue · Contenus publiés uniquement</span>
+    </div>
+    <nav class="primary-nav" aria-label="Navigation principale">
+      <a href="/">Édition</a>
+      <a href="/archive">Archives</a>
+      <a href="/recherche" aria-current="page">Recherche</a>
+      <a href="/sujets">Sujets</a>
+    </nav>
+  </div>
+</header>
+<main id="contenu" class="site-main" tabindex="-1">
+  <h1>{{ title }}</h1>
+  <form class="filter-form" method="get" action="/recherche" role="search" aria-label="Rechercher dans les articles publiés">
+    <div class="filter-field">
+      <label for="search-q">Mots-clés</label>
+      <input id="search-q" type="search" name="q" maxlength="200" value="{{ q_value }}">
+    </div>
+    <div class="filter-field">
+      <label for="search-lang">Langue</label>
+      <select id="search-lang" name="lang">
+        <option value="">Toutes (index multilingue)</option>
+        {% for opt in lang_options %}
+        <option value="{{ opt.id }}"{% if opt.selected %} selected{% endif %}>{{ opt.label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="filter-field">
+      <label for="search-topic">Thème</label>
+      <select id="search-topic" name="topic">
+        <option value="">Tous les thèmes</option>
+        {% for opt in topic_options %}
+        <option value="{{ opt.id }}"{% if opt.selected %} selected{% endif %}>{{ opt.label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="filter-field">
+      <label for="search-geo">Géographie</label>
+      <select id="search-geo" name="geo">
+        <option value="">Toutes les zones</option>
+        {% for opt in geo_options %}
+        <option value="{{ opt.id }}"{% if opt.selected %} selected{% endif %}>{{ opt.label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="filter-field">
+      <label for="search-source">Source citée</label>
+      <select id="search-source" name="source">
+        <option value="">Toutes les sources</option>
+        {% for opt in source_options %}
+        <option value="{{ opt.id }}"{% if opt.selected %} selected{% endif %}>{{ opt.label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="filter-field">
+      <label for="search-from">Édition du</label>
+      <input id="search-from" type="date" name="from" value="{{ from_value }}">
+    </div>
+    <div class="filter-field">
+      <label for="search-to">Au</label>
+      <input id="search-to" type="date" name="to" value="{{ to_value }}">
+    </div>
+    <button class="btn-primary" type="submit">Rechercher</button>
+    {% if has_criteria %}<a class="btn-secondary" href="/recherche">Effacer</a>{% endif %}
+  </form>
+
+  {% if let Some(msg) = message %}<p class="notice-banner" role="status">{{ msg }}</p>{% endif %}
+
+  {% if !hits.is_empty() %}
+  <ol class="edition-grid" role="list">
+    {% for hit in hits %}
+    <li class="card">
+      <div class="meta-line">
+        <span class="badge">{{ hit.format_label }}</span>
+        <span class="badge">{{ hit.kind_label }}</span>
+        <span>Langue originale : {{ hit.language_label }}</span>
+        {% if let Some(ed) = hit.edition_date %}<span>· <a href="/edition/{{ ed }}">Édition du {{ ed }}</a></span>{% endif %}
+      </div>
+      <h2 lang="{{ hit.language }}"><a href="{{ hit.href }}">{{ hit.title }}</a></h2>
+      {% if let Some(tr_note) = hit.translation_match_note %}
+      <p class="meta-line"><strong>{{ tr_note }}</strong>{% if let Some(tr_href) = hit.translation_href %} · <a href="{{ tr_href }}">Lire cette traduction</a>{% endif %}</p>
+      {% endif %}
+      {% if !hit.snippet.is_empty() %}<p>{{ hit.snippet }}</p>{% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+  {% endif %}
+
+  {% if prev_href.is_some() || next_href.is_some() %}
+  <nav class="pagination-nav" aria-label="Pagination des résultats">
+    {% if let Some(href) = prev_href %}<a class="btn-secondary" rel="prev" href="{{ href }}">← Résultats précédents</a>{% else %}<span></span>{% endif %}
+    {% if let Some(href) = next_href %}<a class="btn-secondary" rel="next" href="{{ href }}">Résultats suivants →</a>{% endif %}
+  </nav>
+  {% endif %}
+</main>
+<footer class="site-footer">
+  <span>{{ masthead }} · Recherche sur les articles publiés uniquement</span>
+  <span>Dictionnaire actif : {{ active_dictionary }} (repli : simple)</span>
+</footer>
+</body>
+</html>

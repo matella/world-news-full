@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="fr" data-paper="{{ theme.paper.as_str() }}" data-density="{{ theme.density.as_str() }}" data-font="{{ theme.font.as_str() }}">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{ title }} · {{ masthead }}</title>
+{% if let Some(url) = canonical %}<link rel="canonical" href="{{ url }}">{% endif %}
+<link rel="stylesheet" href="/assets/reader.css">
+</head>
+<body>
+<a class="skip-link" href="#contenu">Aller au contenu</a>
+<header class="site-header">
+  <div class="header-inner">
+    <div class="masthead-row">
+      <a class="masthead-link" href="/">{{ masthead }}</a>
+      <span class="masthead-meta">Dossiers et sujets suivis · Une entrée par fil curaté</span>
+    </div>
+    <nav class="primary-nav" aria-label="Navigation principale">
+      <a href="/">Édition</a>
+      <a href="/archive">Archives</a>
+      <a href="/recherche">Recherche</a>
+      <a href="/sujets" aria-current="page">Sujets</a>
+    </nav>
+  </div>
+</header>
+<main id="contenu" class="site-main" tabindex="-1">
+  <h1>{{ title }}</h1>
+  <form class="filter-form" method="get" action="/sujets" aria-label="Filtrer les sujets suivis">
+    <div class="filter-field">
+      <label for="topics-topic">Thème</label>
+      <select id="topics-topic" name="topic">
+        <option value="">Tous les thèmes</option>
+        {% for opt in topic_options %}
+        <option value="{{ opt.id }}"{% if opt.selected %} selected{% endif %}>{{ opt.label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="filter-field">
+      <label for="topics-geo">Géographie</label>
+      <select id="topics-geo" name="geo">
+        <option value="">Toutes les zones</option>
+        {% for opt in geo_options %}
+        <option value="{{ opt.id }}"{% if opt.selected %} selected{% endif %}>{{ opt.label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button class="btn-primary" type="submit">Filtrer</button>
+    {% if has_filters %}<a class="btn-secondary" href="/sujets">Réinitialiser</a>{% endif %}
+  </form>
+
+  {% if let Some(msg) = message %}<p class="notice-banner" role="status">{{ msg }}</p>{% endif %}
+
+  {% if !heads.is_empty() %}
+  <ol class="edition-grid" role="list">
+    {% for head in heads %}
+    <li class="card">
+      <div class="meta-line">
+        <span class="badge">{{ head.state_label }}</span>
+        <span>{{ head.story_count }} article(s) · {{ head.edition_count }} édition(s)</span>
+        <span>{{ head.update_label }}</span>
+      </div>
+      <h2><a href="{{ head.thread_href }}">{{ head.thread_title }}</a></h2>
+      <p>Dernier article : <a href="{{ head.head_story_href }}">{{ head.head_title }}</a></p>
+    </li>
+    {% endfor %}
+  </ol>
+  {% endif %}
+
+  {% if let Some(href) = next %}
+  <nav class="pagination-nav" aria-label="Pagination des sujets">
+    <span></span>
+    <a class="btn-secondary" href="{{ href }}" rel="next">Sujets plus anciens →</a>
+  </nav>
+  {% endif %}
+</main>
+<footer class="site-footer">
+  <span>{{ masthead }} · Fils de suivi éditoriaux</span>
+  <span>Aucun regroupement automatique non vérifié</span>
+</footer>
+</body>
+</html>

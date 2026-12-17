@@ -11,6 +11,7 @@ pub mod operations;
 pub mod persistence;
 pub mod registry;
 pub mod repository;
+pub mod search;
 pub mod theme;
 pub mod translations;
 pub mod web;

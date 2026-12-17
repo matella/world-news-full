@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="fr" data-paper="{{ theme.paper.as_str() }}" data-density="{{ theme.density.as_str() }}" data-font="{{ theme.font.as_str() }}">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{ title }} · {{ masthead }}</title>
+{% if let Some(url) = canonical %}<link rel="canonical" href="{{ url }}">{% endif %}
+<link rel="stylesheet" href="/assets/reader.css">
+</head>
+<body>
+<a class="skip-link" href="#contenu">Aller au contenu</a>
+<header class="site-header">
+  <div class="header-inner">
+    <div class="masthead-row">
+      <a class="masthead-link" href="/">{{ masthead }}</a>
+      <span class="masthead-meta">Fuseau de publication : {{ timezone }}</span>
+    </div>
+    <nav class="primary-nav" aria-label="Navigation principale">
+      <a href="/">Édition</a>
+      <a href="/archive" aria-current="page">Archives</a>
+      <a href="/recherche">Recherche</a>
+      <a href="/sujets">Sujets</a>
+    </nav>
+  </div>
+</header>
+<main id="contenu" class="site-main" tabindex="-1">
+  <h1>{{ title }}</h1>
+  <form class="filter-form" method="get" action="/archive" aria-label="Filtrer les archives">
+    <div class="filter-field">
+      <label for="archive-from">Du</label>
+      <input id="archive-from" type="date" name="from" value="{{ from_value }}">
+    </div>
+    <div class="filter-field">
+      <label for="archive-to">Au</label>
+      <input id="archive-to" type="date" name="to" value="{{ to_value }}">
+    </div>
+    <div class="filter-field">
+      <label for="archive-section">Rubrique</label>
+      <select id="archive-section" name="section">
+        <option value="">Toutes les rubriques</option>
+        {% for sec in section_options %}
+        <option value="{{ sec.id }}"{% if sec.selected %} selected{% endif %}>{{ sec.label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button class="btn-primary" type="submit">Filtrer</button>
+    {% if has_filters %}<a class="btn-secondary" href="/archive">Réinitialiser</a>{% endif %}
+  </form>
+
+  {% if let Some(msg) = message %}<p class="notice-banner" role="status">{{ msg }}</p>{% endif %}
+
+  {% for group in months %}
+  <section class="section-block" aria-labelledby="month-{{ group.key }}">
+    <h2 id="month-{{ group.key }}">{{ group.label }}</h2>
+    <ul class="edition-grid" role="list">
+      {% for ed in group.editions %}
+      <li class="card">
+        <h3><a href="/edition/{{ ed.date }}">{{ ed.date_label }}</a></h3>
+        <p class="meta-line"><span>{{ ed.story_count }} article(s)</span> · <time datetime="{{ ed.published_iso }}">{{ ed.published_label }}</time></p>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endfor %}
+
+  {% if let Some(href) = next %}
+  <nav class="pagination-nav" aria-label="Pagination des archives">
+    <span></span>
+    <a class="btn-secondary" href="{{ href }}" rel="next">Éditions précédentes →</a>
+  </nav>
+  {% endif %}
+</main>
+<footer class="site-footer">
+  <span>{{ masthead }} · Archives publiées</span>
+  <span>Aucune édition fictive n’est générée pour les dates sans parution</span>
+</footer>
+</body>
+</html>

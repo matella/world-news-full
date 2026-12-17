@@ -209,9 +209,11 @@ pub fn router_with_editor(
             .route("/assets/reader.css", get(reader_css))
             .route("/edition/{date}", get(edition))
             .route("/story/{id}", get(story))
-            .route("/archive", get(archive))
-            .route("/recherche", get(search))
-            .route("/sujets", get(topics))
+            .route("/archive", get(reader_views::archive))
+            .route("/recherche", get(reader_views::search))
+            .route("/sujets", get(reader_views::topics))
+            .route("/sujets/{id}", get(reader_views::thread_detail))
+            .route("/thread/{id}", get(reader_views::thread_detail))
             .merge(admin_routes)
             .route("/health/live", get(live))
             .route("/health/ready", get(ready))
@@ -796,87 +798,6 @@ async fn story(
         Err(e) => render(&state.config, Err(e)),
     }
 }
-async fn archive(
-    State(state): State<AppState>,
-    Extension(query): Extension<QueryValues>,
-) -> Response {
-    let result = async {
-        let cursor = match (query.0.get("before_date"), query.0.get("before_id")) {
-            (None, None) => None,
-            (Some(day), Some(id)) if valid_id(id) => Some(EditionCursor {
-                date: date(day)?,
-                id: id.clone(),
-            }),
-            _ => return Err(AppError::Validation("Invalid archive cursor.")),
-        };
-        let path = cursor
-            .as_ref()
-            .map(|c| {
-                with_query(
-                    "/archive",
-                    &[("before_date", &c.date.to_string()), ("before_id", &c.id)],
-                )
-            })
-            .unwrap_or_else(|| "/archive".into());
-        let mut page = Page::new(&state.config, "Archives", Some(&path));
-        let editions = reader(&state)
-            .await?
-            .editions(
-                &state.config.editorial.publication_timezone,
-                cursor.as_ref(),
-                PageSize::new(20)?,
-            )
-            .await?;
-        page.items = editions
-            .items
-            .into_iter()
-            .map(|edition| Item {
-                title: edition.edition_date.to_string(),
-                href: Some(format!("/edition/{}", edition.edition_date)),
-                detail: String::new(),
-                secondary_label: None,
-                secondary_href: None,
-            })
-            .collect();
-        page.next = editions.next.map(|c| {
-            with_query(
-                "/archive",
-                &[("before_date", &c.date.to_string()), ("before_id", &c.id)],
-            )
-        });
-        if page.items.is_empty() {
-            page.message = Some("Aucune édition sur cette page d’archives.".into());
-        }
-        Ok(page)
-    }
-    .await;
-    render(&state.config, result)
-}
-async fn search(
-    State(state): State<AppState>,
-    Extension(query): Extension<QueryValues>,
-) -> Response {
-    if query.0.get("q").is_some_and(|q| q.chars().count() > 200) {
-        return render(
-            &state.config,
-            Err(AppError::Validation("Search query too long.")),
-        );
-    }
-    message(
-        &state.config,
-        StatusCode::NOT_IMPLEMENTED,
-        "Recherche en préparation",
-        "La recherche dans les archives n’est pas encore disponible.",
-    )
-}
-async fn topics(State(state): State<AppState>) -> Response {
-    message(
-        &state.config,
-        StatusCode::NOT_IMPLEMENTED,
-        "Sujets en préparation",
-        "La navigation par sujet n’est pas encore disponible.",
-    )
-}
 async fn not_found(State(state): State<AppState>) -> Response {
     render(&state.config, Err(AppError::NotFound))
 }
@@ -1029,7 +950,10 @@ fn canonical_path(path: &str) -> Option<&str> {
         return Some(trimmed);
     }
     let parts: Vec<_> = trimmed.split('/').collect();
-    if parts.len() == 3 && matches!(parts[1], "story" | "edition") && !parts[2].is_empty() {
+    if parts.len() == 3
+        && matches!(parts[1], "story" | "edition" | "sujets" | "thread")
+        && !parts[2].is_empty()
+    {
         Some(trimmed)
     } else {
         None
@@ -1183,5 +1107,6 @@ async fn request_boundary(State(state): State<AppState>, request: Request, next:
 }
 
 mod admin;
+mod reader_views;
 #[cfg(test)]
 mod tests;

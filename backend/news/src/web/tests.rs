@@ -180,7 +180,7 @@ async fn unimplemented_features_fail_honestly_and_writes_are_unavailable() {
             request(app.clone(), "GET", uri, Body::empty())
                 .await
                 .status(),
-            StatusCode::NOT_IMPLEMENTED
+            StatusCode::SERVICE_UNAVAILABLE
         );
     }
     assert_eq!(

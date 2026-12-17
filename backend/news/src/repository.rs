@@ -27,6 +27,87 @@ impl Repository {
                 .map_err(|e| AppError::database("revision", e))?;
         raw.ok_or(AppError::NotFound)?.try_into()
     }
+    /// Bounded archive query supporting optional date-range and section filters with keyset cursor.
+    pub async fn archive_editions(
+        &self,
+        timezone: &str,
+        from: Option<NaiveDate>,
+        to: Option<NaiveDate>,
+        section: Option<&str>,
+        cursor: Option<&EditionCursor>,
+        size: PageSize,
+    ) -> Result<ArchiveEditionPage, AppError> {
+        check_timezone(timezone)?;
+        if let Some(cursor) = cursor {
+            check_id(&cursor.id)?;
+        }
+        if let (Some(f), Some(t)) = (from, to)
+            && f > t
+        {
+            return Err(AppError::Validation("Start date must not follow end date."));
+        }
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            id: String,
+            edition_date: NaiveDate,
+            publication_timezone: String,
+            published_at: chrono::DateTime<chrono::Utc>,
+            story_count: i64,
+        }
+        let mut rows: Vec<Row> = sqlx::query_as(
+            "SELECT e.id, e.edition_date, e.publication_timezone, e.published_at, \
+                    (SELECT COUNT(*)::bigint FROM news.public_edition_entries ee \
+                     WHERE ee.edition_id = e.id AND NOT ee.withdrawn) AS story_count \
+             FROM news.public_editions e \
+             WHERE e.publication_timezone = $1 \
+               AND ($2::date IS NULL OR e.edition_date >= $2) \
+               AND ($3::date IS NULL OR e.edition_date <= $3) \
+               AND ($4::text IS NULL OR EXISTS ( \
+                   SELECT 1 FROM news.public_edition_entries ee \
+                   WHERE ee.edition_id = e.id AND ee.section = $4 AND NOT ee.withdrawn \
+               )) \
+               AND ($5::date IS NULL OR (e.edition_date, e.id) < ($5, $6)) \
+             ORDER BY e.edition_date DESC, e.id DESC \
+             LIMIT $7",
+        )
+        .bind(timezone)
+        .bind(from)
+        .bind(to)
+        .bind(section)
+        .bind(cursor.map(|c| c.date))
+        .bind(cursor.map(|c| c.id.as_str()))
+        .bind(i64::from(size.get()) + 1)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| AppError::database("archive_editions", e))?;
+
+        let has_more = rows.len() > size.get() as usize;
+        rows.truncate(size.get() as usize);
+        let mut items = Vec::with_capacity(rows.len());
+        for row in rows {
+            let summary = EditionSummary {
+                id: row.id,
+                edition_date: row.edition_date,
+                publication_timezone: row.publication_timezone,
+                published_at: row.published_at,
+            };
+            validate_edition(&summary)?;
+            items.push(ArchiveEditionItem {
+                edition: summary,
+                story_count: row.story_count.max(0) as usize,
+            });
+        }
+        let next = if has_more {
+            items.last().map(|item| EditionCursor {
+                date: item.edition.edition_date,
+                id: item.edition.id.clone(),
+            })
+        } else {
+            None
+        };
+        Ok(ArchiveEditionPage { items, next })
+    }
+
     pub async fn editions(
         &self,
         timezone: &str,
@@ -564,6 +645,15 @@ impl Repository {
         }
     }
 }
+pub struct ArchiveEditionItem {
+    pub edition: EditionSummary,
+    pub story_count: usize,
+}
+pub struct ArchiveEditionPage {
+    pub items: Vec<ArchiveEditionItem>,
+    pub next: Option<EditionCursor>,
+}
+
 pub(crate) struct PublicEditionEntry {
     pub story_id: String,
     pub revision_id: String,

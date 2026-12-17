@@ -106,6 +106,12 @@ def main():
             ai_tr_env=dict(env,WORLDNEWS_TEST_DATABASE_URL=f"postgres://postgres:synthetic-schema-only@127.0.0.1:{port}/{ai_tr_database}")
             cargo_suite("ai_and_translations",ai_tr_env)
             run("exec",name,"psql","-U","postgres","-d","postgres","-v","ON_ERROR_STOP=1","-c","DROP DATABASE "+ai_tr_database)
+        if (ROOT/"backend/news/tests/reader_discovery.rs").is_file():
+            disc_database=database+"_discovery"
+            run("exec",name,"psql","-U","postgres","-d","postgres","-v","ON_ERROR_STOP=1","-c","CREATE DATABASE "+disc_database)
+            disc_env=dict(env,WORLDNEWS_TEST_DATABASE_URL=f"postgres://postgres:synthetic-schema-only@127.0.0.1:{port}/{disc_database}")
+            cargo_suite("reader_discovery",disc_env)
+            run("exec",name,"psql","-U","postgres","-d","postgres","-v","ON_ERROR_STOP=1","-c","DROP DATABASE "+disc_database)
         if (ROOT/"backend/news/tests/registry.rs").is_file():
             registry_database=database+"_registry"
             run("exec",name,"psql","-U","postgres","-d","postgres","-v","ON_ERROR_STOP=1","-c","CREATE DATABASE "+registry_database)
@@ -241,7 +247,7 @@ def main():
                 else:
                     raise RuntimeError("Migrated-schema readiness did not succeed with reader role")
                 if (ROOT/"backend/news/tests/http.rs").is_file():
-                    for path,expected in [("/",200),("/archive",200),("/story/b",404),("/edition/2026-02-30",400),("/story/new-draft",503),("/recherche?q=synthetic-sensitive-query",501)]:
+                    for path,expected in [("/",200),("/archive",200),("/story/b",404),("/edition/2026-02-30",400),("/story/new-draft",503),("/recherche?q=synthetic-sensitive-query",200)]:
                         try:
                             response=opener.open(f"http://127.0.0.1:{web_port}"+path,timeout=12)
                         except HTTPError as error:

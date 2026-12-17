@@ -372,3 +372,21 @@ Implemented Node-free Askama design system and enriched reader presentation (`sr
 - Accessible provenance and citation presentation with safe `http(s)` URL checks, bidirectional
   `:target`-highlighted claim ↔ citation links, clearly labeled non-factual uncertainty and
   disagreement blocks, and paginated public change history without leaking private actors/notes.
+
+## Archive, indexed multilingual search and developing-story timelines (#37–#39, #24)
+
+Implemented ADR 0033 (`docs/architecture/0033-archive-search-and-timelines.md`) and
+Migration 22 (`22_indexed_multilingual_search.sql`):
+- Stable `/archive` (#37): month/year French grouping in `publication_timezone`, date-range
+  (`from`/`to`) and taxonomy `section` filters, keyset pagination (max 20), honest empty vs
+  unavailable states, no fabricated gap dates.
+- Indexed multilingual `/recherche` (#38, completing #24's shared taxonomy consumer): stored
+  generated `tsvector` + GIN indexes on `story_revisions` and `translations` with explicit
+  language dictionaries (`french`, `english`, `dutch`, `german`, `spanish`, `italian`,
+  `portuguese`, `simple` fallback), deduplicated per story with distinct translation-match
+  attribution, topic/geography/source/date/language filters, resilient `websearch_to_tsquery`,
+  Askama-escaped plain-text snippets, and `EXPLAIN ANALYZE` verified on restricted public views.
+- Developing-story timelines `/sujets`, `/sujets/{id}`, `/thread/{id}` (#39): deduplicated
+  thread heads, 301 merged-alias redirects, batched edition/correction lookups distinguishing
+  new developments, corrected developments, and unchanged republications, bounded pagination,
+  and honest unknown-date display for historical/imported items.
