@@ -8,7 +8,7 @@ See ADR 0034 (`docs/architecture/0034-canonical-deployment-and-recovery.md`) and
 - **Image definition:** `docker/Dockerfile.world-news` (multi-stage locked Rust 1.91 build →
   `debian:bookworm-slim` runtime with `ca-certificates`, non-root `UID 10001`, built-in
   `world-news --healthcheck` probe).
-- **Stack layout:** `docker/docker-compose.rust.yml`
+- **Stack layout:** `docker/docker-compose.yml`
   - `postgres`: `postgres:18-alpine`, `stop_grace_period: 60s`, named volume
     `worldnews_pgdata` mounted at `/var/lib/postgresql` (required Postgres 18 parent mount),
     bound to `127.0.0.1:5433:5432`.

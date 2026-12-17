@@ -1,7 +1,11 @@
+# Canonical single-host Docker Compose deployment for World News (#46, #5).
+# Requires explicit secrets and immutable image tags; never embeds credentials or starts
+# background scraping automatically without explicit `--profile worker` invocation.
+
 services:
   postgres:
+    image: postgres:18-alpine
     stop_grace_period: 60s
-    image: postgres:18
     environment:
       POSTGRES_USER: worldnews
       POSTGRES_PASSWORD: ${WORLDNEWS_DB_PASSWORD:?Set WORLDNEWS_DB_PASSWORD}
@@ -9,6 +13,7 @@ services:
     ports:
       - "127.0.0.1:5433:5432"
     volumes:
+      # Postgres 18 stores versioned PGDATA under /var/lib/postgresql/18/docker.
       - worldnews_pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U worldnews -d worldnews"]
@@ -17,20 +22,52 @@ services:
       retries: 10
     restart: unless-stopped
 
-  frontend:
+  world-news:
     build:
-      context: ../frontend
-    image: world-news-frontend
+      context: ..
+      dockerfile: docker/Dockerfile.world-news
+    image: world-news:${WORLDNEWS_IMAGE_TAG:?Set WORLDNEWS_IMAGE_TAG to a release version or commit SHA}
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
     environment:
-      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL with a URL-encoded password}
-      NEWS_ADMIN_USER: ${NEWS_ADMIN_USER:-}
-      NEWS_ADMIN_PASSWORD: ${NEWS_ADMIN_PASSWORD:-}
+      APP_ENV: ${APP_ENV:-production}
+      BIND_ADDR: "0.0.0.0:3001"
+      PUBLIC_URL: ${PUBLIC_URL:?Set PUBLIC_URL}
+      DATABASE_URL: ${DATABASE_URL:?Set reader DATABASE_URL}
+      NEWS_ADMIN_ENABLED: ${NEWS_ADMIN_ENABLED:-false}
+      EDITOR_DATABASE_URL: ${EDITOR_DATABASE_URL:-}
+      NEWS_MASTHEAD: ${NEWS_MASTHEAD:-The World Brief}
+      NEWS_FEED_CONTENT_MODE: ${NEWS_FEED_CONTENT_MODE:-excerpt}
     ports:
-      - "127.0.0.1:3012:3000"
-    restart: unless-stopped
+      - "127.0.0.1:3001:3001"
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/world-news", "--healthcheck"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    restart: unless-stopped
+
+  worker:
+    image: world-news:${WORLDNEWS_IMAGE_TAG:?Set WORLDNEWS_IMAGE_TAG to a release version or commit SHA}
+    profiles: ["worker"]
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      PUBLIC_URL: ${PUBLIC_URL:?Set PUBLIC_URL}
+      DATABASE_URL: ${WORKER_DATABASE_URL:?Set isolated WORKER_DATABASE_URL}
+      WORLDNEWS_WORKER_FEED_ALLOWLIST: ${WORLDNEWS_WORKER_FEED_ALLOWLIST:-[]}
+    command: ["--work-intake-once"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
 
 volumes:
   worldnews_pgdata:

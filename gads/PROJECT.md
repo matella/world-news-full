@@ -6,11 +6,12 @@ behaviour. This project-owned file can change; do not hand-edit GADS-managed fil
 
 ## Stack and ownership
 
-Current: Next.js reads Postgres; Rust gateway/scraper/AI are mocks. Target: Rust
-Axum + SQLx/Postgres + Askama, one web application and optional worker. No required
-Node, Jarvis or AI provider in the final app. The app owns migrations and publication.
-Preserve IDs, source links, languages and archive data; imported schema is unknown
-until inspected. Do not invent migrations from TypeScript casts.
+Authoritative stack: Rust Axum + SQLx/Postgres 18 + Askama (`backend/news`), one web
+application and optional explicit CLI/profile worker. Next.js (`frontend/`) and the obsolete
+mock crates (`api-gateway`, `scraper`, `ai-service`) are retired in source (#49); no Node,
+Jarvis, or AI provider is required. The Rust app owns migrations and publication.
+Preserve IDs, source links, languages and archive data; live imported schema remains unknown
+until authorised host inspection. Do not invent migrations from unverified assumptions.
 
 Public reading is anonymous. Admin/writes require server-side authorisation.
 Editorial services revalidate a live session/role inside each transaction; never
@@ -66,8 +67,7 @@ final reconciliation and single-writer/rollback gates. Independent edition-publi
 acceptance remains blocked on its editorial/edition policies, not hyperlink removal.
 
 Language never determines geographic relevance. Use config/taxonomy.json and the
-shared Rust projection for classification/section consumers. Keep the transitional
-generated JSON byte-identical (check_foundation enforces drift). Legacy mappings
+shared Rust projection for classification/section consumers. Legacy mappings
 are proposals; preserve raw payloads/frozen snapshots and explicit unknowns. Editor
 classification changes create a versioned candidate, retain prose/citations/original
 provenance and invalidate review; do not transfer old translation/review approval.
@@ -133,25 +133,25 @@ docs/editorial-workflow.md (#29).
 | Purpose | Command from repository root |
 | --- | --- |
 | Foundation contract/GADS drift | `python3 scripts/check_foundation.py` |
+| Deployment policy guard | `python3 scripts/check_deployment_policy.py && python3 scripts/test_deployment_policy.py` |
 | Full GADS audit | `python3 ../gads-source/scripts/repo_audit.py .` after pinned checkout |
-| Transitional frontend | `cd frontend && npm ci && npm run typecheck && npm run lint && npm test && npm run build` (explicit DATABASE_URL required) |
-| Current Rust skeleton | `cargo build --workspace --locked` |
-| New Rust foundation | `cargo run -p world-news -- --check-config`, `cargo run -p world-news` (DATABASE_URL required; default port 3001) |
-| Taxonomy / sections | `NEWS_TAXONOMY_CONFIG` optional bounded Rust policy; see docs/taxonomy.md; offline import reports proposed mappings only |
-| Protected pipeline UI | `/admin/pipeline` and source/feed/article/job forms; see docs/pipeline-admin.md; `WORLDNEWS_BROWSER_CHECK=1 python3 scripts/test_database.py` adds real Chromium workflow |
-| Bounded intake orchestration | `world-news --work-intake-once`; default no feed HTTP/extraction; typed allowlist/caps/budget in docs/intake-worker.md |
-| Explicit selected feed / recovery | `world-news --poll-feed-once ID` (can fetch) / `world-news --recover-feed-leases-once` (no HTTP); see docs/feed-recovery.md; no startup scheduler |
-| Explicit normalization worker | `world-news --work-normalization-once` with an isolated worker DATABASE_URL; see docs/normalization-jobs.md; no startup scheduler |
-| Rust process smoke test | `python3 scripts/test_rust_runtime.py` after cargo build |
-| Owned schema integration | `python3 scripts/test_database.py` (creates a disposable local DB; regular cargo test deliberately ignores this opt-in suite) |
-| Explicit schema change | `cargo run -p world-news -- --migrate` with authorised migration-owner DATABASE_URL; never run against live data without its release plan |
-| Offline import plan | `cargo run -p world-news -- --import-legacy FILE --dry-run`; no DB URL/network; review JSON report and exit 2 quarantine |
-| Staging import apply | `cargo run -p world-news -- --import-legacy FILE --apply` after migration; no live data without the explicit cutover/backup plan |
-| Staging local account bootstrap | `world-news --create-admin USER editor\|publisher` with authorised operator DB URL and password stdin; see docs/admin-auth.md; never automatic/live provisioning |
-| Staging account revocation | `world-news --disable-admin USER` with authorised operator DB URL; disables identity and all its sessions |
-| Rust checks | `cargo test --workspace --locked`, `cargo fmt --all -- --check`, `cargo clippy --workspace --locked --all-targets -- -D warnings` |
-| Persistence drill | `python3 scripts/test_persistence.py` (disposable Docker only) |
-| Frontend integration | `python3 scripts/test_frontend.py` after build; optional `WORLDNEWS_BROWSER_CHECK=1` uses installed Playwright/Chromium |
+| Rust formatting, lints, tests & build | `cargo fmt --all -- --check && cargo clippy --workspace --locked --all-targets -- -D warnings && cargo test --workspace --locked && cargo build --workspace --locked` |
+| Application startup & config check | `cargo run -p world-news --locked -- --check-config`, `cargo run -p world-news --locked` (`DATABASE_URL` required; default `127.0.0.1:3001`) |
+| Built-in health probes (no `curl`) | `world-news --healthcheck [URL]`, `world-news --healthcheck-worker` |
+| Taxonomy / sections | `NEWS_TAXONOMY_CONFIG` optional bounded Rust policy; see `docs/taxonomy.md` |
+| Protected admin & pipeline UI | `/admin/pipeline`, `/admin/editor`, `/admin/editions`, `/admin/translations`, `/admin/status`, `/admin/metrics` (requires `NEWS_ADMIN_ENABLED=true` & `EDITOR_DATABASE_URL`) |
+| Bounded intake orchestration | `world-news --work-intake-once`; default no feed HTTP/extraction; see `docs/intake-worker.md` |
+| Explicit selected feed / recovery | `world-news --poll-feed-once ID` / `world-news --recover-feed-leases-once`; see `docs/feed-recovery.md` |
+| Explicit normalization worker | `world-news --work-normalization-once` with isolated `WORKER_DATABASE_URL`; see `docs/normalization-jobs.md` |
+| Rust process smoke test | `python3 scripts/test_rust_runtime.py` after `cargo build` |
+| Owned schema & parity integration (24 suites) | `python3 scripts/test_database.py` (disposable local Postgres 18) |
+| Explicit schema migration | `world-news --migrate` with authorised migration-owner `DATABASE_URL`; never run against live data without the cutover/backup plan |
+| Offline legacy import plan | `world-news --import-legacy FILE --dry-run`; no DB URL/network; review JSON report and exit 2 quarantine |
+| Staging legacy import apply | `world-news --import-legacy FILE --apply` after migration; see `docs/operations/cutover-checklist.md` |
+| Local account bootstrap / revocation | `world-news --create-admin USER editor\|publisher`, `world-news --disable-admin USER` |
+| Persistence & recovery drills | `python3 scripts/test_persistence.py`, `python3 scripts/drill_recovery.py` (disposable Docker only) |
+| Performance benchmark | `python3 scripts/benchmark_rust.py` (disposable Docker only; see `docs/evidence/performance.md`) |
+| Container build & Compose validation | `docker build -f docker/Dockerfile.world-news -t world-news:local .`, `docker compose -f docker/docker-compose.yml config --quiet` |
 | Narrow secret-pattern guard | `python3 scripts/check_secrets.py` (does not scan history or prove absence of secrets) |
 
 Update these commands as implementation lands. Never report planned checks as
