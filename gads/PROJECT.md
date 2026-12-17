@@ -315,3 +315,16 @@ snapshots. Public `/` and `/edition/{date}` use repeatable-read restricted views
 explicit order, lead marker, reading estimate, correction overlays, and withdrawal notices
 without exposing prose. Schema 20 hardens triggers, `SECURITY DEFINER` search paths,
 delete guards, and indexes and requires a matching binary; no live release occurred.
+
+## Optional AI drafting and revision-aware translations
+
+Follow ADR 0032, `docs/ai-drafting.md`, and `docs/translations.md`. AI drafting stays
+disabled by default (`ai_drafting_enabled: false`); manual intake/editing/translation/
+publication never require an AI provider or credentials. Enabled AI drafting requires
+explicit provider, data-sharing mode, daily cost/request/byte/time bounds, and credential
+handle; suggestions persist strictly as private unverified drafts (`automated_summary`) and
+reject fabricated citations or unknown fields. Translations are immutably bound to one
+`source_revision_id` with claim-anchor consistency; story corrections automatically mark
+prior translations stale and never mix revisions. Public `/story/{id}?lang=` resolves
+variants inside the repeatable-read story snapshot with JS-free switcher links and honest
+untranslated/stale/unsupported-locale notices. Schema 21 requires a matching binary.

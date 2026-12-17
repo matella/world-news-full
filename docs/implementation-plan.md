@@ -333,3 +333,23 @@ Completed #30 and #31 in the Rust application (see ADR 0031 and
 Next remaining roadmap items: optional AI adapter (#32, disabled by default), explicit
 translation workflow (#33), full Rust reader parity/templates/search/timelines (#34–#43),
 and release/operational evidence (#44–#49). No live migration or deployment occurred.
+
+## Optional AI drafting adapter (#32) and revision-aware translations (#33)
+
+Implemented ADR 0032 (`docs/architecture/0032-ai-adapter-and-translations.md`),
+`docs/ai-drafting.md`, `docs/translations.md`, and Migration 21
+(`21_ai_drafting_and_translations.sql`):
+- Optional AI drafting (`src/ai.rs`, `src/domain.rs`): remains disabled by default in
+  `config/editorial.json`; enabling requires explicit provider, non-disabled data-sharing
+  mode, daily request/cost ceilings, byte/time bounds, and credential env handle. Untrusted
+  source inputs obey `usage_policy`; unknown fields, malformed output, and fabricated
+  citations are rejected; accepted suggestions persist strictly as private unverified drafts
+  (`kind = 'automated_summary'`, `state = 'draft'`, `review_state = 'draft'`). Verified
+  with `FakeDraftingProvider` for transient failures, retries, cancellation, fabricated
+  citations, prompt injection attempts, and daily budget exhaustion.
+- Revision-aware translations (`src/translations.rs`, `src/repository.rs`,
+  `src/web/admin/translations.rs`): manual draft creation (`Permission::Edit`) and
+  publisher approval (`Permission::Publish`) without AI, claim-anchor consistency checks,
+  automatic stale detection after story corrections, repeatable-read public resolution on
+  `/story/{id}?lang=...` without revision mixing, partial-translation handling, unsupported
+  locale fallback, and JS-free language switching. No live migration or release occurred.

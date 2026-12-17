@@ -100,6 +100,12 @@ def main():
             edition_env=dict(env,WORLDNEWS_TEST_DATABASE_URL=f"postgres://postgres:synthetic-schema-only@127.0.0.1:{port}/{edition_database}")
             cargo_suite("editions",edition_env)
             run("exec",name,"psql","-U","postgres","-d","postgres","-v","ON_ERROR_STOP=1","-c","DROP DATABASE "+edition_database)
+        if (ROOT/"backend/news/tests/ai_and_translations.rs").is_file():
+            ai_tr_database=database+"_ai_tr"
+            run("exec",name,"psql","-U","postgres","-d","postgres","-v","ON_ERROR_STOP=1","-c","CREATE DATABASE "+ai_tr_database)
+            ai_tr_env=dict(env,WORLDNEWS_TEST_DATABASE_URL=f"postgres://postgres:synthetic-schema-only@127.0.0.1:{port}/{ai_tr_database}")
+            cargo_suite("ai_and_translations",ai_tr_env)
+            run("exec",name,"psql","-U","postgres","-d","postgres","-v","ON_ERROR_STOP=1","-c","DROP DATABASE "+ai_tr_database)
         if (ROOT/"backend/news/tests/registry.rs").is_file():
             registry_database=database+"_registry"
             run("exec",name,"psql","-U","postgres","-d","postgres","-v","ON_ERROR_STOP=1","-c","CREATE DATABASE "+registry_database)

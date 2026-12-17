@@ -400,12 +400,13 @@ impl Repository {
         Ok(PublicEditionSnapshot { edition, entries })
     }
     /// Consistent repeatable-read snapshot for a public story page (withdrawn status,
-    /// notices, current/requested revision, public citations, and length report).
+    /// notices, current/requested revision, public citations, length report and translations).
     pub(crate) async fn story_snapshot(
         &self,
         id: &str,
         revision_id: Option<&str>,
         notices_before: Option<i64>,
+        requested_lang: Option<&str>,
         policy: &crate::domain::EditorialPolicy,
     ) -> Result<PublicStorySnapshot, AppError> {
         check_id(id)?;
@@ -456,6 +457,15 @@ impl Repository {
         }
         let evidence = crate::citations::public_in_tx(&mut tx, &revision).await?;
         let length = crate::length::public_report_in_tx(&mut tx, &revision, policy).await?;
+        let variant = translations_in_tx(
+            &mut tx,
+            id,
+            &revision,
+            revision_id,
+            requested_lang,
+            &policy.default_language,
+        )
+        .await?;
         tx.commit()
             .await
             .map_err(|e| AppError::database("story_snapshot_commit", e))?;
@@ -465,7 +475,25 @@ impl Repository {
             notices,
             evidence: Box::new(evidence),
             length: Box::new(length),
+            variant: Box::new(variant),
         })
+    }
+
+    /// Public helper resolving consistent revision-aware language variants for a story.
+    pub async fn story_variant(
+        &self,
+        story_id: &str,
+        revision_id: Option<&str>,
+        requested_lang: Option<&str>,
+        policy: &crate::domain::EditorialPolicy,
+    ) -> Result<crate::translations::ResolvedVariant, AppError> {
+        match self
+            .story_snapshot(story_id, revision_id, None, requested_lang, policy)
+            .await?
+        {
+            PublicStorySnapshot::Published { variant, .. } => Ok(*variant),
+            PublicStorySnapshot::Withdrawn { .. } => Err(AppError::NotFound),
+        }
     }
 }
 pub(crate) struct PublicEditionEntry {
@@ -491,7 +519,48 @@ pub(crate) enum PublicStorySnapshot {
         notices: NoticePage,
         evidence: Box<crate::citations::Report>,
         length: Box<crate::length::Report>,
+        variant: Box<crate::translations::ResolvedVariant>,
     },
+}
+async fn translations_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    story_id: &str,
+    active_revision: &Revision,
+    revision_param: Option<&str>,
+    requested_lang: Option<&str>,
+    default_language: &str,
+) -> Result<crate::translations::ResolvedVariant, AppError> {
+    use crate::translations::{PublicTranslation, RawPublicTranslation, resolve_variant};
+    let rows = sqlx::query_as::<_, RawPublicTranslation>(
+        "SELECT t.id, t.source_revision_id, t.language, t.number, t.title, t.body, \
+                t.disagreements, t.method, t.review_state, t.created_at, t.standfirst, t.summary \
+         FROM news.public_translations t \
+         WHERE t.story_id = $1 \
+         ORDER BY t.created_at DESC, t.number DESC LIMIT 100",
+    )
+    .bind(story_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| AppError::database("public_translations", e))?;
+    let mut current = Vec::new();
+    let mut older = Vec::new();
+    for raw in rows {
+        let tr: PublicTranslation = raw.try_into()?;
+        if tr.source_revision_id == active_revision.id {
+            current.push(tr);
+        } else {
+            older.push(tr);
+        }
+    }
+    Ok(resolve_variant(
+        story_id,
+        active_revision,
+        revision_param,
+        &current,
+        &older,
+        requested_lang,
+        default_language,
+    ))
 }
 async fn notices_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
